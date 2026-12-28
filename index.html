@@ -2521,8 +2521,8 @@ let hz=1,zReq=0;const dz=()=>(S.scope||1)/hz;
 function calcView(){ const vw=cam.videoWidth||W,vh=cam.videoHeight||H,z=dz(),s=Math.max(W/vw,H/vh)*z;view.sw=W/s;view.sh=H/s;view.sx=(vw-view.sw)/2;view.sy=(vh-view.sh)/2;
   view.F=Math.max(vw,vh)/2/Math.tan(33*D)*s*hz }
 async function camZoom(z){ const n=++zReq,tr=cam.srcObject?.getVideoTracks()[0];let c;try{c=tr?.getCapabilities?.().zoom}catch{}if(!c||!(c.max>=1.5))return;
-  const base=Math.max(1,c.min||1),v=clamp(z*base,c.min||1,c.max);try{await tr.applyConstraints({advanced:[{zoom:v}]});setTimeout(()=>{if(n===zReq){hz=v/base;bodies=[]}},160)}catch{} }
-function setScope(z){ if(z===S.scope)return;if(z&&!S.scope)S.lastFire=Math.min(S.lastFire,now()-WP.scope.gap+350);S.scope=z;bodies=[];$('#stage').classList.toggle('scoped',!!z);$('#bZoom').textContent=(z||4)+'×';if(!z)S.reload=S.reload>now()?S.reload:0;play('scope',.8);camZoom(z||1) }
+  const base=Math.max(1,c.min||1),v=clamp(z*base,c.min||1,c.max);try{await tr.applyConstraints({advanced:[{zoom:v}]});setTimeout(()=>{if(n===zReq){hz=v/base;bodies=[];gen++}},160)}catch{} }
+function setScope(z){ if(z===S.scope)return;if(z&&!S.scope)S.lastFire=Math.min(S.lastFire,now()-WP.scope.gap+350);S.scope=z;bodies=[];gen++;$('#stage').classList.toggle('scoped',!!z);$('#bZoom').textContent=(z||4)+'×';if(!z)S.reload=S.reload>now()?S.reload:0;play('scope',.8);camZoom(z||1) }
 async function startCam(){
   if(cam.srcObject&&cam.srcObject.getVideoTracks()[0]?.readyState==='live'){cam.play().catch(()=>{});return}
   if(!navigator.mediaDevices?.getUserMedia)throw new Error('cam');
@@ -2547,37 +2547,47 @@ const ang=(a,b)=>Math.acos(clamp(a[0]*b[0]+a[1]*b[1]+a[2]*b[2],-1,1))/D;
 /* ===== person detection =====
    A detector finds every person, near or far; the pose model then reads head / body / limbs of the one nearest the sights.
    The two take turns so frames stay smooth. The view alternates with a centre crop, so distant people still get enough pixels. */
-let landmarker=null, finder=null, aiState='idle', zoomLvl=0, bodies=[], lastDet=0, turn=0; const mkC=()=>{const c=document.createElement('canvas');c.width=c.height=320;return c},dc=mkC(),dx=dc.getContext('2d'),pc=mkC(),px2=pc.getContext('2d');
+let AI=null, aiState='idle', aiBusy=false, gen=0, zoomLvl=0, bodies=[], lastDet=0, turn=0; const mkC=()=>{const c=document.createElement('canvas');c.width=c.height=320;return c},dc=mkC(),dx=dc.getContext('2d'),pc=mkC(),px2=pc.getContext('2d');
+/* the models run in a worker, so detection never holds up a frame; if a browser refuses, they run here instead */
+const AI_SRC=`const B='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14',M='https://storage.googleapis.com/mediapipe-models/';
+async function makeAI(blank){ const v=await import(B+'/vision_bundle.mjs'),fs=await v.FilesetResolver.forVisionTasks(B+'/wasm');
+  const go=async(C,path,o)=>{let e;for(const delegate of['GPU','CPU'])try{const m=await C.createFromOptions(fs,{...o,baseOptions:{modelAssetPath:M+path,delegate},runningMode:'IMAGE'});m.detect(blank);return m}catch(x){e=x}throw e};
+  const f=await go(v.ObjectDetector,'object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',{scoreThreshold:.34,maxResults:8,categoryAllowlist:['person']});
+  const p=await go(v.PoseLandmarker,'pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',{numPoses:1,minPoseDetectionConfidence:.45,minPosePresenceConfidence:.45});
+  return (k,im)=>k==='box'?(f.detect(im).detections||[]).map(d=>({originX:d.boundingBox.originX,originY:d.boundingBox.originY,width:d.boundingBox.width,height:d.boundingBox.height})):(p.detect(im).landmarks?.[0]||[]).map(l=>({x:l.x,y:l.y,visibility:l.visibility})) }`;
+async function workerAI(){ const w=new Worker(URL.createObjectURL(new Blob([AI_SRC+`;let run;onmessage=async e=>{const{id,k,im}=e.data;try{if(k==='init'){const c=new OffscreenCanvas(320,320);c.getContext('2d').fillRect(0,0,320,320);run=await makeAI(c);postMessage({id})}else{const r=run(k,im);im.close();postMessage({id,r})}}catch(x){postMessage({id,err:String(x&&x.message||x)})}}`],{type:'text/javascript'})));
+  const wait=new Map();let n=0;w.onmessage=e=>{const q=wait.get(e.data.id);wait.delete(e.data.id);e.data.err?q?.[1](new Error(e.data.err)):q?.[0](e.data.r)};
+  const ask=(k,im,ms)=>new Promise((ok,no)=>{const id=++n;wait.set(id,[ok,no]);w.postMessage({id,k,im},im?[im]:[]);setTimeout(()=>{if(wait.delete(id))no(new Error('timeout'))},ms)});w.onerror=e=>{for(const q of wait.values())q[1](new Error(e.message||'worker'));wait.clear()};
+  try{await ask('init',null,45000)}catch(e){w.terminate();throw e} const f=async(k,c)=>ask(k,await createImageBitmap(c),4000);f.bg=true;return f }
 async function loadAI(){ if(aiState==='ok'||aiState==='load')return; aiState='load';lobbyStat();
-  const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14',M='https://storage.googleapis.com/mediapipe-models/';
-  try{ const v=await import(base+'/vision_bundle.mjs'); const fs=await v.FilesetResolver.forVisionTasks(base+'/wasm');
-    const go=async(C,o)=>{const mk=d=>C.createFromOptions(fs,{...o,baseOptions:{modelAssetPath:o.path,delegate:d},runningMode:'IMAGE'});try{return await mk('GPU')}catch{return await mk('CPU')}};
-    finder=await go(v.ObjectDetector,{path:M+'object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',scoreThreshold:.34,maxResults:8,categoryAllowlist:['person']});
-    landmarker=await go(v.PoseLandmarker,{path:M+'pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',numPoses:1,minPoseDetectionConfidence:.45,minPosePresenceConfidence:.45});
-    dx.fillRect(0,0,320,320);finder.detect(dc);landmarker.detect(dc); aiState='ok';
-  }catch(e){console.error(e);aiState='err'} lobbyStat() }
+  try{ if(!window.__main)try{AI=await workerAI()}catch(e){console.warn('worker',e.message)}
+    if(!AI){const run=await (new Function(AI_SRC+';return makeAI'))()(dc);AI=async(k,c)=>run(k,c)} aiState='ok' }catch(e){console.error(e);aiState='err'} lobbyStat() }
 const v2x=x=>(x-view.sx)/view.sw*W, v2y=y=>(y-view.sy)/view.sh*H;
 const offC=b=>{const x=Math.max(b.box.x-W/2,0,W/2-b.box.x-b.box.w),y=Math.max(b.box.y-H/2,0,H/2-b.box.y-b.box.h);return Math.hypot(x,y)};
-function detect(){ if(!finder||cam.readyState<2)return; lastDet=now();
-  const c=bodies.filter(b=>now()-b.t<350&&offC(b)<b.u*1.2).sort((a,b)=>offC(a)-offC(b)||b.u-a.u)[0];
-  if(++turn%2&&c)poseStep(c);else boxStep() }
-function boxStep(){ const {sx,sy,sw,sh}=view; let cx=sx,cy=sy,s=Math.max(sw,sh),w=sw,h=sh;
+async function detect(){ if(!AI||aiBusy||cam.readyState<2)return; aiBusy=true;const t0=now();
+  try{ const c=bodies.filter(b=>now()-b.t<450&&offC(b)<b.u*1.2).sort((a,b)=>offC(a)-offC(b)||b.u-a.u)[0]; if(++turn%2&&c)await poseStep(c);else await boxStep() }catch(e){console.warn(e)}
+  aiBusy=false;lastDet=AI.bg?t0:now()+(now()-t0)*.8 }
+/* people stay glued to the world between detections: the gyro says how far the view has turned */
+function follow(b){ const p=project(b.dir);if(!p.ok)return;const X=p.x-b.c.x,Y=p.y-b.c.y;if(Math.abs(X)+Math.abs(Y)<.3)return;shift(b,X,Y) }
+function shift(b,X,Y){ const mv=p=>({...p,x:p.x+X,y:p.y+Y});b.P=b.P.map(mv);for(const k of['head','sm','hm','c','box'])b[k]=mv(b[k]) }
+/* run f with the attitude and view the picture was taken in */
+function asOf(m,vw,f){ const a=M,b=view;M=m;view=vw;try{return f()}finally{M=a;view=b} }
+async function boxStep(){ const {sx,sy,sw,sh}=view; let cx=sx,cy=sy,s=Math.max(sw,sh),w=sw,h=sh;
   if(zoomLvl){ const q=s*.42;w=Math.min(q,sw);h=Math.min(q,sh);cx=sx+(sw-w)/2;cy=sy+(sh-h)/2;s=q }
   const k=320/s,ox=(320-w*k)/2,oy=(320-h*k)/2; dx.fillStyle='#000';dx.fillRect(0,0,320,320);dx.drawImage(cam,cx,cy,w,h,ox,oy,w*k,h*k);
-  const ds=finder.detect(dc).detections||[], px=many()&&ds.length?dx.getImageData(0,0,320,320).data:null, fresh=[]; let clipped=false;
-  for(const d of ds){ const q=d.boundingBox,raw=boxPose(q),b=mkBody(raw.map(l=>({x:v2x((l.x*320-ox)/k+cx),y:v2y((l.y*320-oy)/k+cy),v:l.v})));if(!b)continue;
-    b.box={x:v2x((q.originX-ox)/k+cx),y:v2y((q.originY-oy)/k+cy),w:q.width/k/sw*W,h:q.height/k/sh*H}; if(px)b.sig=sigOf(raw,px);
-    if(zoomLvl&&(q.originY<oy+3||q.originY+q.height>oy+h*k-3)&&offC(b)<b.u)clipped=true;
+  const m0=M,v0={...view},g0=gen,ds=await AI('box',dc);if(g0!==gen)return;const px=many()&&ds.length?dx.getImageData(0,0,320,320).data:null, fresh=[]; let clipped=false;
+  for(const q of ds){ const raw=boxPose(q),b=asOf(m0,v0,()=>{const b=mkBody(raw.map(l=>({x:v2x((l.x*320-ox)/k+cx),y:v2y((l.y*320-oy)/k+cy),v:l.v})));if(b)b.box={x:v2x((q.originX-ox)/k+cx),y:v2y((q.originY-oy)/k+cy),w:q.width/k/sw*W,h:q.height/k/sh*H};return b});if(!b)continue; if(px)b.sig=sigOf(raw,px);
+    if(zoomLvl&&(q.originY<oy+3||q.originY+q.height>oy+h*k-3)&&offC(b)<b.u)clipped=true;follow(b);
     const m=o=>({x:o.box.x+o.box.w/2,y:o.box.y+o.box.h/2}),o=bodies.find(o=>!fresh.includes(o)&&Math.hypot(m(o).x-m(b).x,m(o).y-m(b).y)<Math.max(b.box.w,o.box.w)*.75+12&&o.box.h/b.box.h<2&&b.box.h/o.box.h<2);
     if(o){ b.sig=blend(o.sig,b.sig); if(now()-(o.pt||0)<450){ // keep the finer pose, moved along with the box
-        const X=m(b).x-m(o).x,Y=m(b).y-m(o).y,mv=p=>({...p,x:p.x+X,y:p.y+Y});Object.assign(o,{P:o.P.map(mv),head:mv(o.head),sm:mv(o.sm),hm:mv(o.hm),c:mv(o.c),box:b.box,sig:b.sig,t:b.t,dir:b.dir}) }else Object.assign(o,b); fresh.push(o) }
+        const X=m(b).x-m(o).x,Y=m(b).y-m(o).y,mv=p=>({...p,x:p.x+X,y:p.y+Y});Object.assign(o,{P:o.P.map(mv),head:mv(o.head),sm:mv(o.sm),hm:mv(o.hm),c:mv(o.c),box:b.box,sig:b.sig,t:b.t,dir:o.dir});o.dir=unproject(o.c.x,o.c.y) }else Object.assign(o,b); fresh.push(o) }
     else{bodies.push(b);fresh.push(b)} }
   bodies=bodies.filter(b=>now()-b.t<1600); identify(fresh);
   const near=fresh.filter(b=>offC(b)<b.u*1.3);if(clipped||!near.length||(!zoomLvl&&!near.some(b=>b.box.h>H*.12)))zoomLvl^=1 }
-function poseStep(b){ const {x,y,w,h}=b.box,kx=view.sw/W,ky=view.sh/H,s=Math.max(w*kx,h*ky)*1.25,cx=view.sx+(x+w/2)*kx-s/2,cy=view.sy+(y+h/2)*ky-s/2;
-  px2.fillStyle='#000';px2.fillRect(0,0,320,320);px2.drawImage(cam,cx,cy,s,s,0,0,320,320); const p=landmarker.detect(pc).landmarks?.[0];if(!p)return;
-  const n=mkBody(p.map(l=>({x:v2x(cx+l.x*s),y:v2y(cy+l.y*s),v:l.visibility??1})));if(!n||n.sm.x<x-w*.15||n.sm.x>x+w*1.15||n.sm.y<y-h*.1||n.sm.y>y+h)return;
-  if(many()){const q=sigOf(p,px2.getImageData(0,0,320,320).data);n.sig=blend(b.sig,q)}else n.sig=b.sig; n.pt=now();Object.assign(b,n) }
+async function poseStep(b){ const {x,y,w,h}=b.box,kx=view.sw/W,ky=view.sh/H,s=Math.max(w*kx,h*ky)*1.25,cx=view.sx+(x+w/2)*kx-s/2,cy=view.sy+(y+h/2)*ky-s/2;
+  px2.fillStyle='#000';px2.fillRect(0,0,320,320);px2.drawImage(cam,cx,cy,s,s,0,0,320,320); const m0=M,v0={...view},g0=gen,p=await AI('pose',pc);if(g0!==gen||!p.length)return;
+  const n=asOf(m0,v0,()=>mkBody(p.map(l=>({x:v2x(cx+l.x*s),y:v2y(cy+l.y*s),v:l.visibility??1}))));if(!n||n.sm.x<x-w*.15||n.sm.x>x+w*1.15||n.sm.y<y-h*.1||n.sm.y>y+h)return;
+  if(many()){const q=sigOf(p,px2.getImageData(0,0,320,320).data);n.sig=blend(b.sig,q)}else n.sig=b.sig; n.pt=now();const bx=b.box;n.box={...bx};follow(n);n.box=bx;Object.assign(b,n) }
 const blend=(a,b)=>!a?b:!b?a:b.map((v,i)=>v==null?a[i]:a[i]==null?v:a[i]*.65+v*.35);
 /* a standing person guessed from the detector's box alone */
 function boxPose(q){ const x=q.originX+q.width/2,h=q.height,up=h/q.width<1.7,W2=Math.min(q.width*.27,h*(up?.3:.11)),y=f=>(q.originY+h*f)/320,P=Array.from({length:33},()=>({x:x/320,y:y(.5),v:0,visibility:0})),s=(i,o,f)=>P[i]={x:(x+o*W2)/320,y:y(f),v:1,visibility:1};
@@ -2869,7 +2879,8 @@ void main(){ float u=clamp(age/life,0.,1.);vec3 L=normalize(vec3(-.45,-.8,-.35))
 /* ===== render ===== */
 let lt=now();
 function frame(){ requestAnimationFrame(frame); const t=now(),dt=Math.min(.05,(t-lt)/1000);lt=t; if(S.phase==='menu'||S.phase==='lobby')return;
-  calcView(); if(!S.solo&&t-lastDet>40&&S.phase!=='over')try{detect()}catch(e){console.error(e)}
+  calcView(); if(!S.solo&&t-lastDet>30&&S.phase!=='over')detect();
+  if(gyro)for(const b of bodies)follow(b);
   g.clearRect(0,0,W,H); const on=S.phase==='play';shake*=Math.exp(-dt*9);
   const z0=dz(),jx=shake>.3?rnd(-shake,shake):0,jy=shake>.3?rnd(-shake,shake):0;cam.style.transform=z0===1&&!jx?'':`translate(${jx}px,${jy}px) scale(${z0*(shake>.3?1.03:1)})`;
   if(on&&S.solo)trainTick(t,dt);
@@ -2880,7 +2891,7 @@ function frame(){ requestAnimationFrame(frame); const t=now(),dt=Math.min(.05,(t
   if(S.solo&&S.phase!=='count')drawTraining(t,dt);
 
   // rivals: life bar floating over each head
-  if(!S.solo&&!smoked)for(const b of bodies){ const q=b.pid&&P(b.pid);if(!q||t-b.t>450)continue;const w=clamp(b.u*.95,54,150),x=b.head.x,y=Math.max(b.head.y-b.head.r-20,W>H?130:124);
+  const tagged=new Set();if(!S.solo&&!smoked)for(const b of [...bodies].sort((a,b)=>b.t-a.t>250?1:offC(a)-offC(b))){ const q=b.pid&&P(b.pid);if(!q||t-b.t>500||tagged.has(b.pid))continue;tagged.add(b.pid);const w=clamp(b.u*.95,54,150),x=b.head.x,y=Math.max(b.head.y-b.head.r-20,W>H?130:124);
     g.globalAlpha=q.hp>0?1:.5;g.fillStyle='#000a';g.fillRect(x-w/2-2,y-2,w+4,12);g.fillStyle=q.hp<=25?'#ff3b30':colr(q.id);g.fillRect(x-w/2,y,w*q.hp/100,8);
     g.font='600 14px Rubik,sans-serif';g.textAlign='center';g.fillStyle='#fff';g.shadowColor='#000';g.shadowBlur=4;if(!many())g.fillText(q.n,x,y-7);g.shadowBlur=0;g.globalAlpha=1 }
 
@@ -2971,7 +2982,7 @@ let selfOn=null,selfTry=0;
 async function takeSelf(){ if(selfOn||now()<selfTry)return;const me=selfOn={},v=$('#self');let st;const stopRear=()=>{cam.srcObject?.getTracks().forEach(t=>t.stop());cam.srcObject=null};
   try{ stopRear();st=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:640},height:{ideal:480}}});me.st=st;v.srcObject=st;await v.play();
     const acc=[],end=now()+15000;while(selfOn===me&&now()<end&&acc.length<7){ await new Promise(r=>setTimeout(r,160));const vw=v.videoWidth,vh=v.videoHeight;if(!vw)continue;const k=320/Math.max(vw,vh),w=vw*k,h=vh*k;
-      px2.fillStyle='#000';px2.fillRect(0,0,320,320);px2.drawImage(v,(320-w)/2,(320-h)/2,w,h);const p=landmarker.detect(pc).landmarks?.[0];if(!p||Math.min(p[11].visibility??1,p[12].visibility??1)<.6)continue;
+      px2.fillStyle='#000';px2.fillRect(0,0,320,320);px2.drawImage(v,(320-w)/2,(320-h)/2,w,h);const p=await AI('pose',pc);if(!p.length||Math.min(p[11].visibility??1,p[12].visibility??1)<.6)continue;
       const A=p[11],B=p[12],sw=Math.hypot(A.x-B.x,A.y-B.y),d=px2.getImageData(0,0,320,320).data,o=[];if(sw<.12)continue; // chest just under the collar bones
       for(let i=0;i<8;i++)for(let j=0;j<7;j++){const x=(A.x+(B.x-A.x)*(.16+.68*i/7))*320|0,y=((A.y+B.y)/2+sw*(.18+.42*j/6))*320|0;if(x<0||x>319||y<0||y>=(320+h)/2-2)continue;const q=(y*320+x)*4;o.push(lab(d[q],d[q+1],d[q+2]))}
       if(o.length>=14)acc.push([0,1,2].map(c=>{const a=o.map(v=>v[c]).sort((m,n)=>m-n);return a[a.length>>1]})) }

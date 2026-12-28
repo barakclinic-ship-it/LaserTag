@@ -2630,15 +2630,34 @@ const cid=Math.random().toString(36).slice(2,9);
 const pid=c=>'kmk-lasertag-'+c;
 /* send(m) → everyone else; send(m,id) → one player */
 function send(m,to){ if(S.solo)return; if(S.host){m={f:'h',...m};for(const[id,k]of conns)if((!to||to===id)&&k.c.open)k.c.send(m)}else if(conn&&conn.open)conn.send(to?{...m,to}:m) }
-function closeNet(){ clearTimeout(retry);clearTimeout(endT);endT=0;const p=peer;peer=null;conn=null;conns=new Map();if(p)try{p.destroy()}catch{} }
+function closeNet(){ clearTimeout(retry);clearTimeout(endT);endT=0;relayOff();const p=peer;peer=null;conn=null;conns=new Map();if(p)try{p.destroy()}catch{} }
+/* ----- backup road: when two phones can't reach each other directly (different networks, strict Wi-Fi), the same messages go
+   through public MQTT relays. Only names, life and shots pass there, never pictures. Tiny MQTT 3.1.1 client, QoS 0 ----- */
+const RELAYS=window.__relays||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const TE=new TextEncoder(),TD=new TextDecoder(),mqS=s=>{const b=TE.encode(s);return[b.length>>8,b.length&255,...b]},mqP=(h,b)=>{const l=[];let n=b.length;do{let x=n%128;n>>=7;if(n)x|=128;l.push(x)}while(n);return new Uint8Array([h,...l,...b])};
+function mq(url,sub,onMsg){ let ws,buf=new Uint8Array(0),dead=false,wait=800,ping; const me={open:false,url,pub(t,o){if(me.open&&ws.readyState===1)ws.send(mqP(0x30,[...mqS(t),...TE.encode(JSON.stringify(o))]))},stop(){dead=true;me.open=false;clearInterval(ping);try{ws.close()}catch{}},wake(){if(!dead&&ws.readyState>1){wait=0;go()}}};
+  const go=()=>{ if(dead)return;try{ws=new WebSocket(url,'mqtt')}catch{return}const w=ws;w.binaryType='arraybuffer';buf=new Uint8Array(0);w.onopen=()=>w.send(mqP(0x10,[...mqS('MQTT'),4,2,0,40,...mqS('lt'+Math.random().toString(36).slice(2,14))]));
+    w.onmessage=e=>{const a=new Uint8Array(e.data),b=new Uint8Array(buf.length+a.length);b.set(buf);b.set(a,buf.length);buf=b;for(;;){if(buf.length<2)return;let n=0,m=1,i=1,x;do{if(i>=buf.length)return;x=buf[i++];n+=(x&127)*m;m*=128}while(x&128);if(buf.length<i+n)return;const h=buf[0],p=buf.slice(i,i+n);buf=buf.slice(i+n);
+      if(h===0x20)w.send(mqP(0x82,[0,1,...mqS(sub),0]));else if(h===0x90){me.open=true;wait=800;clearInterval(ping);ping=setInterval(()=>w.readyState===1&&w.send(new Uint8Array([0xC0,0])),18000)}
+      else if((h&0xF0)===0x30){const l=p[0]<<8|p[1];try{onMsg(TD.decode(p.slice(2,2+l)),JSON.parse(TD.decode(p.slice(2+l))),me)}catch(err){console.warn(err)}}}};
+    w.onclose=()=>{if(w!==ws)return;me.open=false;clearInterval(ping);if(!dead)setTimeout(()=>w===ws&&go(),wait=Math.min(8000,wait*1.7+300))};w.onerror=()=>{} };go();return me }
+/* looks like a PeerJS connection to the rest of the game */
+const pipe=out=>{const f={},c={open:true,relay:true,on(k,h){(f[k]=f[k]||[]).push(h)},emit(k,x){(f[k]||[]).forEach(h=>h(x))},send(x){if(c.open)out({d:x})},close(quiet){if(!c.open)return;c.open=false;if(!quiet)out({c:1});c.emit('close')}};return c};
+let mqs=[],relayT=0;const base=()=>'kmk-lasertag/'+code+'/';
+function relayOff(){ clearInterval(relayT);const l=mqs;mqs=[];for(const m of l){m.end?.();setTimeout(()=>m.stop(),400)} }
+function relayHost(accept){ const root=base();mqs=RELAYS.map(u=>{const pipes=new Map(),m=mq(u,root+'h/+',(topic,x,q)=>{const id=topic.split('/').pop(),to=root+'g/'+id;let c=pipes.get(id);
+      if(x.o){if(!c||!c.open){pipes.set(id,c=pipe(o=>q.pub(to,o)));accept(c)}q.pub(to,{a:1})}else if(c&&c.open){if(x.c)c.close(true);else if(x.d)c.emit('data',x.d)}});m.end=()=>{for(const c of pipes.values())c.close()};return m}) }
+function relayJoin(){ const root=base(),t0=now();mqs=RELAYS.map(u=>{let c=null;const m=mq(u,root+'g/'+cid,(topic,x,q)=>{
+      if(x.a){ if(conn&&conn.open&&now()-lastMsg<5000||!m.asked)return;m.asked=false;c=pipe(o=>q.pub(root+'h/'+cid,o));bind(c)}else if(c&&c.open){if(x.c)c.close(true);else if(x.d)c.emit('data',x.d)}});m.end=()=>c&&c.close();m.ask=()=>{if(m.open){m.asked=true;m.pub(root+'h/'+cid,{o:1})}};return m});
+  relayT=setInterval(()=>{if(S.host||conn&&conn.open&&now()-lastMsg<5000)return;if(now()-t0>3500||PS.length)mqs.forEach(m=>m.ask());lobbyStat()},1300);S.joinT=t0 }
 function newPeer(id){ const o=Object.assign({debug:0},window.__peerOpts||{});return id?new Peer(id,o):new Peer(o) }
 const mkP=(id,n)=>({id,n,hp:100,w:0,sig:null,on:true,in:false});
 const again=p=>()=>{if(p===peer&&!p.destroyed)setTimeout(()=>{if(p===peer&&!p.destroyed)p.reconnect()},1500)};
 function hostGame(){ closeNet();S.host=true;S.id='h';PS=[mkP('h',S.me)];code=String(Math.floor(rnd(1000,10000)));showLobby();
   const p=peer=newPeer(pid(code));
   p.on('open',()=>{p.was=1;if(p===peer)lobbyStat()}); p.on('disconnected',again(p));
-  p.on('connection',c=>{ let id=null; c.on('data',m=>{ if(p!==peer||!m||typeof m!=='object')return;
-      if(m.t==='hi'){ id=String(m.id).slice(0,12);if(id==='h')return;let q=P(id);if(!q){if(PS.length>=MAXP){c.send({t:'full'});setTimeout(()=>c.close(),400);return}PS.push(q=mkP(id,''));}
+  const accept=c=>{ let id=null; c.on('data',m=>{ if(p!==peer||!m||typeof m!=='object')return;
+      if(m.t==='hi'){ if(m.v!==VER){c.send({t:'old',v:VER});return} id=String(m.id).slice(0,12);if(id==='h')return;let q=P(id);if(!q){if(PS.length>=MAXP){c.send({t:'full'});setTimeout(()=>c.close(),400);return}PS.push(q=mkP(id,''));}
         const old=conns.get(id);conns.set(id,{c,last:now()});if(old&&old.c!==c)try{old.c.close()}catch{}
         q.n=uniq(String(m.n||'שחקן').slice(0,12),id);q.on=true;c.send({t:'ok',live:live()||S.phase==='count'});roster();return }
       const k=id&&conns.get(id);if(!k||k.c!==c)return;k.last=now();const q=P(id);if(q&&!q.on){q.on=true;roster()}
@@ -2646,19 +2665,18 @@ function hostGame(){ closeNet();S.host=true;S.id='h';PS=[mkP('h',S.me)];code=Str
       if(to&&to!=='h'){const d=conns.get(to);if(d&&d.c.open)d.c.send(m);return}
       if(!to)for(const[i,o]of conns)if(i!==id&&o.c.open)o.c.send(m);
       rx(m) });
-    c.on('close',()=>{const k=id&&conns.get(id);if(k&&k.c===c&&P(id)){k.last=Math.min(k.last,now()-6001);watch()}}) });
-  p.on('error',e=>{if(p!==peer)return;if(e.type==='unavailable-id')hostGame();else if(e.type!=='peer-unavailable'&&!p.was)netErr(e)}) }
+    c.on('close',()=>{const k=id&&conns.get(id);if(k&&k.c===c&&P(id)){k.last=Math.min(k.last,now()-6001);watch()}}) };
+  p.on('connection',accept);relayHost(accept);
+  p.on('error',e=>{if(p!==peer)return;if(e.type==='unavailable-id')hostGame();else console.warn(e.type)}) }
 function uniq(n,id){ let k=n,i=2;while(PS.some(p=>p.id!==id&&p.n===k))k=n+' '+i++;return k }
 function roster(){ send({t:'ros',ps:PS});lobbyStat();hud() }
-function joinGame(c){ closeNet();S.host=false;S.id=cid;PS=[];code=c;lastMsg=now();showLobby();const p=peer=newPeer();
-  p.on('open',()=>{p.was=1;dial()});p.on('disconnected',again(p));
-  p.on('error',e=>{if(p!==peer)return;if(e.type==='peer-unavailable'){if(S.phase==='lobby'&&!PS.length){goHome();showErr('לא נמצא משחק עם הקוד הזה. בדקו את המספר ושהמסך של מי שפתח את המשחק דולק.')}else redial()}else if(!p.was)netErr(e)}) }
-function dial(){ if(!peer||S.host||peer.destroyed)return; if(conn&&conn.open)return; const c=peer.connect(pid(code),{reliable:true});c.on('open',()=>bind(c));redial(7000) }
+function joinGame(c){ closeNet();S.host=false;S.id=cid;PS=[];code=c;lastMsg=now();S.joinT=now();showLobby();const p=peer=newPeer();relayJoin();
+  p.on('open',()=>{p.was=1;dial()});p.on('disconnected',again(p));p.on('error',e=>{if(p!==peer)return;console.warn(e.type);if(e.type==='peer-unavailable')redial()}) }
+function dial(){ if(!peer||S.host||peer.destroyed)return; if(conn&&conn.open)return; if(peer.open){const c=peer.connect(pid(code),{reliable:true});c?.on('open',()=>{if(conn&&conn.open&&conn.relay&&now()-lastMsg<5000){c.close();return}bind(c)})}redial(7000) }
 function redial(ms=2500){ clearTimeout(retry);if(!S.host&&peer)retry=setTimeout(()=>{if(!(conn&&conn.open&&now()-lastMsg<5000)){conn=null;dial()}},ms) }
-function netErr(e){ console.warn(e);goHome();showErr('אין חיבור לשרת ההתחברות. בדקו את האינטרנט ונסו שוב.') }
 function bind(c){ if(conn&&conn!==c)try{conn.close()}catch{} conn=c;lastMsg=now();clearTimeout(retry);$('#lost').hidden=true;
   c.on('data',m=>{if(c===conn){lastMsg=now();$('#lost').hidden=true;rx(m)}});c.on('close',()=>{if(c===conn){lastMsg=-1e9;redial(500)}});
-  send({t:'hi',id:cid,n:S.me});if(live())send({t:'hp',v:S.hp}) }
+  send({t:'hi',id:cid,n:S.me,v:VER});if(live())send({t:'hp',v:S.hp}) }
 /* host: notice who dropped; 15 seconds away means out of the round */
 function watch(){ let ch=false;for(const[id,k]of conns){const q=P(id),a=now()-k.last;if(!q){conns.delete(id);continue}if(a>6000&&q.on){q.on=false;ch=true}
     if(a>15000){if((live()||S.phase==='count')&&q.in){if(q.hp>0){q.hp=0;fell(id);send({t:'hp',f:id,v:0})}}else{PS=PS.filter(p=>p!==q);conns.delete(id);ch=true}}}
@@ -2670,7 +2688,9 @@ const fell=id=>{if(!deaths.includes(id))deaths.push(id)};
 function hostCheck(){ if(!S.host||!live()||endT)return;const al=()=>PS.filter(p=>p.in&&p.hp>0);if(al().length>1)return;
   endT=setTimeout(()=>{endT=0;if(!live())return;const a=al();if(a.length>1)return;const m={t:'end',win:a[0]?.id||null,rank:[...a.map(p=>p.id),...[...deaths].reverse()]};send(m);endRound(m)},450) }
 
+const VER=12; // both sides must run the same version of the game
 function rx(m){ switch(m.t){
+  case'old':goHome();showErr(m.v>VER?'יש לך גרסה ישנה של המשחק. רעננו את הדף ונסו שוב.':'למי שפתח את המשחק יש גרסה ישנה. הוא צריך לרענן את הדף ולפתוח משחק חדש.');break;
   case'ok':if(m.live&&S.phase==='lobby')$('#stat').dataset.wait='1';break;
   case'ros':if(!Array.isArray(m.ps))break;{const mine=P(S.id);PS=m.ps;const q=P(S.id);if(q){S.me=q.n;if(live()&&mine){if(q.hp<=0&&S.phase==='play'){S.hp=0;goOut()}q.hp=S.hp}}}lobbyStat();hud();break;
   case'full':goHome();showErr('המשחק הזה מלא. אפשר עד '+MAXP+' שחקנים.');break;
@@ -3112,7 +3132,7 @@ function lobbyStat(){ if(S.phase!=='lobby')return;const on=PS.filter(p=>p.on),mu
     return li}));
   let tw=null;if(mul)for(let i=0;i<on.length;i++)for(let j=0;j<i;j++)if(on[i].sig&&on[j].sig&&sigDist(on[i].sig,on[j].sig)<12)tw=[on[j].n,on[i].n];
   const w=!S.host&&$('#stat').dataset.wait&&!PS.some(p=>p.id===S.id&&p.in);
-  $('#stat').textContent=!PS.length?'מתחבר למשחק '+code+'…':S.host&&!(peer&&peer.open)&&PS.length<2?'פותח משחק…':on.length<2?'מחכים לשחקנים…':mis.length?(mis.some(p=>p.id===S.id)?'החזיקו את הטלפון מולכם רגע':'עוד רגע כולם מוכנים'):tw?`ל${tw[0]} ול${tw[1]} חולצות דומות. עדיף שאחד יחליף, כדי שהחיים ירדו למי שנפגע`:S.host?'':w?'יש סיבוב באמצע. תיכנסו בסיבוב הבא':'מחכים ש'+nameOf('h')+' יתחיל';
+  $('#stat').textContent=!PS.length?(now()-S.joinT<13000?'מתחבר למשחק '+code+'…':'עדיין לא מוצא את משחק '+code+'. ודאו שהמספר נכון, ושהמסך של מי שפתח את המשחק דולק ומציג את הקוד. ממשיך לנסות'):S.host&&!(peer&&peer.open)&&!mqs.some(m=>m.open)&&PS.length<2?'פותח משחק…':on.length<2?'מחכים לשחקנים…':mis.length?(mis.some(p=>p.id===S.id)?'החזיקו את הטלפון מולכם רגע':'עוד רגע כולם מוכנים'):tw?`ל${tw[0]} ול${tw[1]} חולצות דומות. עדיף שאחד יחליף, כדי שהחיים ירדו למי שנפגע`:S.host?'':w?'יש סיבוב באמצע. תיכנסו בסיבוב הבא':'מחכים ש'+nameOf('h')+' יתחיל';
   const a=$('#aiStat');a.textContent=aiState==='load'?'טוען זיהוי שחקנים (פעם ראשונה לוקח קצת יותר)':aiState==='err'?'טעינת הזיהוי נכשלה. לחצו כאן לניסיון נוסף':'';a.onclick=()=>aiState==='err'&&loadAI();
   $('#bStart').disabled=!(ready()&&aiState==='ok');if(mul&&aiState==='ok'&&P(S.id)&&!P(S.id).sig)takeSelf() }
 
@@ -3138,7 +3158,8 @@ let wl=null;async function wake(){try{if(!wl||wl.released)wl=await navigator.wak
 async function immersive(){ wake();try{ if(!document.fullscreenElement&&document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen({navigationUI:'hide'})}catch{} try{await screen.orientation.lock(S.ori==='land'?'landscape':'portrait')}catch{} checkRot() }
 function checkRot(){ document.body.classList.toggle('land',innerWidth>innerHeight);const need=S.phase!=='menu'&&S.phase!=='lobby'&&(innerWidth>innerHeight)!==(S.ori==='land');$('#rotT').textContent=S.ori==='land'?'סובבו את הטלפון לרוחב':'החזיקו את הטלפון לאורך';$('#rot').hidden=!need }
 addEventListener('resize',resize);screen.orientation?.addEventListener?.('change',()=>setTimeout(resize,120));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.phase!=='menu'){wake();startCam().catch(()=>{});AC?.resume()}else holding=false});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&peer){if(peer.disconnected&&!peer.destroyed)try{peer.reconnect()}catch{}mqs.forEach(m=>m.wake())}
+  if(!document.hidden&&S.phase!=='menu'){wake();startCam().catch(()=>{});AC?.resume()}else holding=false});
 
 /* asks for sound, motion and camera inside the user's tap */
 /* camera refused: explain how to allow it on this phone */

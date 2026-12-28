@@ -2488,8 +2488,8 @@ const HEART=20, ITEM_EVERY=[5500,9500], HEART_LIFE=15000,
       FUSE=1600, STUN_MS=3500, SMOKE_MS=7000, NADES={smoke:1,stun:1,frag:1,fire:1,gas:1}, NADE_MAX=3,
       T_TIME=5000, T_DMG=20, T_MAX=3,   // training: seconds to shoot a target, damage if you don't, most targets at once
       NAME={smoke:'עשן',stun:'הלם',frag:'רסס',fire:'תבערה',gas:'גז'},
-      /* burning / gassed ground: life in ms, radius in degrees, damage every half second */
-      ZONE={fire:{ms:8000,r:12,d:4},gas:{ms:10000,r:16,d:3}},
+      /* areas on the ground: life in ms, radius in metres (deg = radius in degrees, training only), damage every half second */
+      ZONE={smoke:{ms:7000,r:1.9,d:0},fire:{ms:8000,r:1.6,deg:12,d:4},gas:{ms:10000,r:2.3,deg:16,d:3}}, EYE=1.4,
       WP={pistol:{mag:14,gap:230,re:1300,dmg:{head:25,torso:12,limb:8},snd:'pistol',kick:1},
           m16:{mag:30,gap:110,re:2050,dmg:{head:16,torso:7,limb:4},snd:'rifle',kick:.62},
           scope:{mag:30,gap:900,re:2050,dmg:{head:60,torso:34,limb:18},snd:'sniper',kick:1.6}};
@@ -2675,11 +2675,12 @@ function rx(m){ switch(m.t){
   case'end':if(m.f==='h'&&live())endRound(m);break;
   case'lobby':if(m.f==='h'&&S.phase==='over')showLobby();break;
   case'hit':if(S.phase==='play')hurt(clamp(+m.d||0,0,60));break;
-  case'burn':if(S.phase==='play'&&ZONE[m.k])burned(m.k);break;
+  case'burn':if(S.phase==='play'&&ZONE[m.k]?.d)burned(m.k);break;
   case'hp':{const q=P(m.f);if(!q||!live()&&S.phase!=='count')break;const o=q.hp;q.hp=clamp(+m.v||0,0,100);if(S.host&&q.hp<=0)fell(m.f);
     if(q.hp<=0&&o>0&&many())toast(q.n+' בחוץ');
     hud();hostCheck();break}
-  case'throw':if(S.phase==='play'&&NAME[m.k])incoming(m.k,m.f);break;
+  case'throw':if(S.phase==='play'&&NAME[m.k])incoming(m);break;
+  case'zone':if(live())zoned(m);break;
   case'boom':if(S.phase==='play'&&NAME[m.k])boomed(m);break;
   case'heart':if(live()&&(m.k==='life'||NAME[m.k]))addHeart(m.id,m.k);break;
   case'claim':if(S.host&&live()){const it=hearts.find(h=>h.id===m.id);dropHeart(m.id);if(it){send({t:'gone',id:m.id});send({t:'give',id:m.id,k:it.k},m.f)}}break;
@@ -2734,7 +2735,7 @@ function ready(){ const on=PS.filter(p=>p.on);return on.length>1 }
 function startRound(){ if(!S.host)return;if(!ready()||aiState!=='ok'){send({t:'lobby'});showLobby();return}const ids=PS.filter(p=>p.on).map(p=>p.id);send({t:'start',ids});beginRound(ids) }
 function beginRound(ids=[]){ clearInterval(cntT);clearTimeout(endT);endT=0;endSelf();deaths=[];for(const p of PS){p.in=ids.includes(p.id);p.hp=p.in?100:0}
   if(!S.solo&&!ids.includes(S.id))return;
-  Object.assign(S,{phase:'count',hp:100,wp:'pistol',ammo:WP.pistol.mag,alt:WP.m16.mag,nades:{...NADES},reload:0,stunUntil:0,smokeUntil:0,gasUntil:0,fireUntil:0});setScope(0);wpUI();hearts=[];thrown=[];parts=[];clouds=[];beams=[];zones=[];muzz=[];shake=0;trainReset();
+  Object.assign(S,{phase:'count',hp:100,wp:'pistol',ammo:WP.pistol.mag,alt:WP.m16.mag,nades:{...NADES},reload:0,stunUntil:0,smokeUntil:0,gasUntil:0,fireUntil:0});setScope(0);wpUI();hearts=[];thrown=[];parts=[];clouds=[];beams=[];zones=[];lastP={};muzz=[];shake=0;trainReset();
   nextHeart=now()+5000+rnd(3000,6000);$('#menu').hidden=true;$('#over').hidden=true;$('#spect').hidden=true;$('#hud').hidden=false;$('#hurt').style.opacity=0;immersive();hud();
   let n=S.solo?3:5;const c=$('#count');c.hidden=false;const tick=()=>{ if(n>0){c.innerHTML='<div>'+n+(S.solo?'':'<small>התרחקו זה מזה</small>')+'</div>';snd.tick();n--}else{clearInterval(cntT);c.innerHTML='<div style="font-size:.5em">אש!</div>';snd.go();buzz(120);S.phase='play';setTimeout(()=>c.hidden=true,600)} };tick();cntT=setInterval(tick,1000) }
 /* knocked out: keep watching until one player is left */
@@ -2763,7 +2764,7 @@ function fire(){ const t=now(),w=cw(); if(S.phase!=='play'||t-S.lastFire<w.gap||
   for(const h of hearts){const p=project(h.d);if(p.ok&&Math.hypot(p.x-W/2,p.y-H/2)<Math.max(view.F*.06,34)){spark(p.x,p.y,'#fff2cf',18);takeHeart(h);return dry()}}
   if(S.solo){trainShot();return dry()}
   const tg=target(),z=tg?.z;
-  if(z&&(t>S.smokeUntil||Math.random()<.3)){ marker=t;markHead=z==='head';markHead?snd.head():snd.hit();for(let i=0;i<9;i++)parts.push({x:W/2,y:H/2,vx:rnd(-150,150),vy:rnd(-190,40),t,l:rnd(250,520),c:i%3?'#cfc6b8':'#ffd9a0',r:rnd(1.2,3.2)});floatTxt('-'+w.dmg[z],W/2+26,H/2-20);send({t:'hit',d:w.dmg[z]},tg.b.pid) }
+  if(z&&(t>S.smokeUntil&&!veiled(tg.b.dir,distTo(tg.b))||Math.random()<.3)){ marker=t;markHead=z==='head';markHead?snd.head():snd.hit();for(let i=0;i<9;i++)parts.push({x:W/2,y:H/2,vx:rnd(-150,150),vy:rnd(-190,40),t,l:rnd(250,520),c:i%3?'#cfc6b8':'#ffd9a0',r:rnd(1.2,3.2)});floatTxt('-'+w.dmg[z],W/2+26,H/2-20);send({t:'hit',d:w.dmg[z]},tg.b.pid) }
   dry() }
 function reload(){ const w=cw();if(S.phase!=='play'||S.ammo===w.mag||now()<S.reload)return;const end=S.reload=now()+w.re;S.ammo=0;if(S.scope)setScope(0);hud();play(S.wp==='m16'?'reload2':'reload',.9);setTimeout(()=>{if(S.phase==='play'&&S.reload===end){S.ammo=WP[S.wp].mag;hud()}},w.re) }
 function swap(){ if(S.phase!=='play')return;setScope(0);S.reload=0;[S.ammo,S.alt]=[S.alt,S.ammo];S.wp=S.wp==='pistol'?'m16':'pistol';S.lastFire=now()+180;swapT=now();play('swap',.9);wpUI();hud() }
@@ -2781,28 +2782,50 @@ function gain(k){ if(k==='life')return heal();if(S.phase!=='play'||!NAME[k])retu
 
 /* ===== grenades ===== */
 let thrown=[],clouds=[],zones=[];
-function throwNade(k){ if(S.phase!=='play'||!S.nades[k]||now()<S.stunUntil)return;S.nades[k]--;hud();snd.pin();buzz(30);const d=unproject(W/2,H*.5+view.F*.05);
-  thrown.push({k,d,t:now(),mine:true,spin:rnd(6,11)});if(!S.solo){const n=bodies.filter(b=>b.pid&&now()-b.t<900&&ang(b.dir,d)<28).map(b=>b.pid);for(const id of new Set(many()?n:foes().map(p=>p.id)))send({t:'throw',k},id)}setTimeout(()=>explode(k,d),FUSE) }
-function explode(k,d){ if(S.phase!=='play')return; if(S.solo){blast(k,d,1);trainNade(k,d);return} blast(k,d,1);
-  if(ZONE[k]){zones.push({k,d,t:now(),n:now()+150});const ids=many()?bodies.filter(b=>b.pid&&now()-b.t<1200&&ang(b.dir,d)<30).map(b=>b.pid):foes().map(p=>p.id);for(const id of new Set(ids))send({t:'boom',k,hit:false},id);return}
-  const near=bodies.filter(b=>b.pid&&(P(b.pid)?.hp||0)>0&&now()-b.t<(k==='smoke'?1500:900)).map(b=>[b.pid,ang(b.dir,d)]); let sum=0;const hit=new Set();
-  if(k==='smoke'&&!many())foes().forEach(p=>{hit.add(p.id);send({t:'boom',k,hit:true},p.id)}); // in a duel smoke always covers you
-  else for(const[id,a]of near){if(hit.has(id))continue;const dmg=k!=='frag'?0:a<7?45:a<14?28:a<22?12:0,ok=k==='frag'?dmg>0:a<(k==='stun'?20:35);if(ok){hit.add(id);sum+=dmg;send({t:'boom',k,d:dmg,hit:true},id)}}
-  if(!many()&&!hit.size)foes().forEach(p=>send({t:'boom',k,hit:false},p.id));
-  if(hit.size&&k!=='smoke'){marker=now();markHead=false;snd.hit()}
-  const who=[...hit].map(nameOf).join(', ');toast(!hit.size?(k==='smoke'?'מסך עשן':'הרימון פספס'):k==='smoke'?(many()?'עשן על '+who:'מסך עשן'):k==='stun'?who+' בהלם':'רסס: '+sum+' נזק') }
-function incoming(k,by){ const f=fwd(),sb=bodies.find(b=>b.pid===by&&now()-b.t<1500),d=sb?sb.dir:f,e=unproject(W/2+rnd(-60,60),H*.72);thrown.push({k,d:e,from:d,t:now(),mine:false,spin:rnd(6,11)});toast('רימון '+NAME[k]+'! זוז');buzz([40,60,40,60,40]);for(let i=0;i<5;i++)tone(1250,.07,.13,i*.28) }
-function boomed(m){ const th=thrown.findLast?.(x=>!x.mine&&x.k===m.k)||thrown.find(x=>!x.mine),d=th?th.d:fwd(); blast(m.k,d,1.5);
+/* ----- where things are, in metres. The thrower stands at 0,0 with the phone about EYE metres up, so looking down at the ground gives a distance ----- */
+let lastP={},nid=0;
+const brg=d=>Math.atan2(d[1],d[0]), xy=(b,L)=>[Math.cos(b)*L,Math.sin(b)*L], onGround=(b,m)=>yawEl(b,-Math.atan(EYE/Math.max(m,.5)));
+function distTo(b){ const y=b.box.y+b.box.h;if(y<H-6){const e=-Math.asin(clamp(unproject(b.c.x,y)[2],-1,1));if(e>5.5*D)return clamp(EYE/Math.tan(e),1,20)}return clamp(.54*view.F/b.u,1,25) }
+/* how a player sees a spot: angle from the direction of the thrower, and distance */
+function seenBy(p,L){ const v=[L[0]-p[0],L[1]-p[1]],t=[-p[0],-p[1]];return{a:Math.atan2(t[0]*v[1]-t[1]*v[0],t[0]*v[0]+t[1]*v[1]),m:Math.hypot(...v)} }
+/* rivals whose place I know: seen lately, or in a duel assumed to be straight ahead */
+function placed(L){ const t=now(),mul=many();return foes().filter(p=>p.hp>0).map(p=>{const q=lastP[p.id];return q&&t-q.t<(mul?2500:8000)?{id:p.id,p:q.p,age:t-q.t}:mul?null:{id:p.id,p:xy(brg(fwd()),7),age:9e9}}).filter(Boolean).map(q=>({...q,...seenBy(q.p,L)})) }
+function throwNade(k){ if(S.phase!=='play'||!S.nades[k]||now()<S.stunUntil)return;S.nades[k]--;hud();snd.pin();buzz(30);
+  if(S.solo){const d=unproject(W/2,H*.5+view.F*.05);thrown.push({k,d,t:now(),mine:true,spin:rnd(6,11)});setTimeout(()=>explode(k,d),FUSE);return}
+  // aimed at a person: it lands between his feet. Otherwise it lands where the sights meet the ground
+  const f=fwd(),el=-Math.asin(clamp(f[2],-1,1)),b=bodies.filter(b=>b.pid&&now()-b.t<700&&offC(b)<b.u*.22).sort((a,b)=>offC(a)-offC(b)||b.u-a.u)[0];
+  const B=b?brg(b.dir):brg(f),R=clamp(b?distTo(b):el>5*D?EYE/Math.tan(el):12,k==='smoke'?.6:2.2,14),L=xy(B,R),d=onGround(B,R),z=S.id+(++nid);
+  thrown.push({k,d,z,t:now(),mine:true,spin:rnd(6,11)});for(const q of placed(L))send({t:'throw',k,z,a:q.a,m:q.m},q.id);setTimeout(()=>explode(k,d,L,R,z),FUSE) }
+function explode(k,d,L,R,z){ if(S.phase!=='play')return; if(S.solo){blast(k,d,{});trainNade(k,d);return}
+  blast(k,d,{m:R,z}); const qs=placed(L),nr=qs.reduce((a,q)=>!a||q.m<a.m?q:a,null),far=nr&&nr.age<3000?'נפל '+Math.max(1,Math.round(nr.m))+' מ׳ ליד':'';
+  if(ZONE[k]){ const Z={k,z,L,t:now(),n:now()+400,ins:{}};zones.push(Z);let on=0;for(const q of qs){const i=q.m<ZONE[k].r;Z.ins[q.id]=i;on+=i;send({t:'boom',k,z,a:q.a,m:q.m,in:i},q.id)}
+    if(k==='smoke'&&R<1.7){S.smokeFrom=now();S.smokeUntil=now()+SMOKE_MS}
+    toast(on?(many()?on+' בתוך ה'+NAME[k]:nameOf(nr.id)+' בתוך ה'+NAME[k]):far||NAME[k]);return }
+  let sum=0,n=0;for(const q of qs){const dmg=k!=='frag'||q.age>1500?0:q.m<1.3?45:q.m<2.4?28:q.m<3.8?12:0,hit=q.age<1500&&(k==='frag'?dmg>0:q.m<3.5);if(hit){n++;sum+=dmg}send({t:'boom',k,z,a:q.a,m:q.m,d:dmg,hit},q.id)}
+  if(n){marker=now();markHead=false;snd.hit()} toast(n?(k==='stun'?(n>1?n+' בהלם':nameOf(nr.id)+' בהלם'):'רסס: '+sum+' נזק'):far||'הרימון פספס') }
+/* direction to another player as I face him; if I don't see him I am most likely looking his way */
+const toward=id=>{const b=bodies.find(b=>b.pid===id&&now()-b.t<3000);return brg(b?b.dir:fwd())};
+const place=m=>{const a=+m.a||0,q=clamp(+m.m||0,0,40);return{m:q,d:onGround(toward(m.f)+a,q)}};
+function incoming(m){ const p=place(m),b=toward(m.f);thrown.push({k:m.k,z:m.z,d:p.d,from:yawEl(b,.05),t:now(),mine:false,spin:rnd(6,11)});toast('רימון '+NAME[m.k]+(p.m<2.5?' אצלך! זוז':''));buzz([40,60,40,60,40]);for(let i=0;i<5;i++)tone(1250,.07,.13,i*.28) }
+function boomed(m){ const p=place(m);blast(m.k,p.d,{m:p.m,z:m.z,in:!!m.in}); if(m.k==='smoke'&&m.in)cloak();
   if(!m.hit)return; if(m.k==='frag'){hurt(clamp(+m.d||0,0,60));muffle(1400,900)}
-  else if(m.k==='stun'){S.stunUntil=now()+STUN_MS;holding=false;play('ring',.9,{dry:1});muffle(4200);buzz([200,60,300]);const e=$('#stun');e.style.transition='none';e.style.opacity=1;setTimeout(()=>{e.style.transition='opacity 2.6s ease-in';e.style.opacity=0},900)}
-  else{S.smokeFrom=now();S.smokeUntil=now()+SMOKE_MS} }
-function blast(k,d,sc){ const p=project(d);thrown=thrown.filter(x=>x.d!==d);const life={smoke:SMOKE_MS+3500,gas:ZONE.gas.ms+1500,fire:ZONE.fire.ms,frag:2800,stun:2600}[k];
-  clouds.push({k,d,t:now(),sc,life,seed:rnd(1,60)});play({smoke:'smoke',gas:'gas',fire:'fire',frag:'boom',stun:'stun'}[k],1,{pan:p.ok?p.rx*.7:Math.sign(p.rx)*.8});if(k==='fire')play('fire',.6,{at:3.6,pan:p.rx*.7});
-  if(k==='frag'||k==='stun'){buzz(120);shake=Math.max(shake,k==='frag'?15*sc:7);if(p.ok){spark(p.x,p.y,k==='stun'?'#fff':'#ffb347',46);if(k==='frag')for(let i=0;i<34;i++){const a=rnd(-3,-.1),v=rnd(150,760);parts.push({x:p.x,y:p.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,t:now(),l:rnd(500,1300),c:i%2?'#3a332c':'#6d6257',r:rnd(1.5,4.5)})}}} }
-/* burning or gassed ground keeps hurting whoever my camera sees inside it */
+  else if(m.k==='stun'){S.stunUntil=now()+STUN_MS;holding=false;play('ring',.9,{dry:1});muffle(4200);buzz([200,60,300]);const e=$('#stun');e.style.transition='none';e.style.opacity=1;setTimeout(()=>{e.style.transition='opacity 2.6s ease-in';e.style.opacity=0},900)} }
+function cloak(){ const t=now();if(t>S.smokeUntil)S.smokeFrom=t;S.smokeUntil=Math.max(S.smokeUntil,t+1500) }
+/* the thrower keeps telling me where I stand compared with the cloud: inside it, or how far and which way */
+function zoned(m){ const c=clouds.find(c=>c.z===m.z);if(!c)return;if(m.in){c.in=true;if(c.k==='smoke')cloak();return}
+  const p=place(m);if(c.in){c.in=false;c.m=p.m;c.d=p.d}else{c.m+=(p.m-c.m)*.4;const v=[0,1,2].map(i=>c.d[i]*.7+p.d[i]*.3),n=Math.hypot(...v)||1;c.d=v.map(x=>x/n)} }
+/* is there smoke between me and that direction, up to dist metres away? */
+function veiled(d,dist=99){ const t=now();return clouds.some(c=>c.k==='smoke'&&c.m&&!c.in&&t-c.t>900&&t-c.t<SMOKE_MS+600&&c.m<dist+1.8&&ang(yawEl(brg(c.d),-Math.atan(.35/c.m)),d)<Math.atan(1.75/c.m)/D) }
+function blast(k,d,o){ const p=project(d),near=o.m?clamp(6/o.m,.35,1):1;thrown=thrown.filter(x=>x.d!==d&&(!o.z||x.z!==o.z));const life={smoke:SMOKE_MS+3500,gas:ZONE.gas.ms+1500,fire:ZONE.fire.ms,frag:2800,stun:2600}[k];
+  clouds.push({k,d,t:now(),m:o.m?Math.max(o.m,.3):0,z:o.z,in:o.in,life,seed:rnd(1,60)});play({smoke:'smoke',gas:'gas',fire:'fire',frag:'boom',stun:'stun'}[k],near,{pan:p.ok?p.rx*.7:Math.sign(p.rx)*.8});if(k==='fire')play('fire',.6*near,{at:3.6,pan:p.rx*.7});
+  if(k==='frag'||k==='stun'){buzz(120);shake=Math.max(shake,(k==='frag'?22:9)*near);if(p.ok){spark(p.x,p.y,k==='stun'?'#fff':'#ffb347',46);if(k==='frag')for(let i=0;i<34;i++){const a=rnd(-3,-.1),v=rnd(150,760);parts.push({x:p.x,y:p.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,t:now(),l:rnd(500,1300),c:i%2?'#3a332c':'#6d6257',r:rnd(1.5,4.5)})}}} }
+/* every half second: who, of the people my camera sees, stands inside my smoke, gas or fire */
 function zoneTick(t){ zones=zones.filter(z=>t-z.t<ZONE[z.k].ms);for(const z of zones){if(t<z.n)continue;z.n=t+500;const q=ZONE[z.k];
-    if(S.solo){if(z.k==='gas'&&t-z.t<1200)continue;for(const o of targets.filter(o=>ang(o.d,z.d)<q.r+4))killTarget(o,false);continue}
-    for(const id of new Set(bodies.filter(b=>b.pid&&t-b.t<800&&ang(b.dir,z.d)<q.r).map(b=>b.pid)))if((P(id)?.hp||0)>0){send({t:'burn',k:z.k},id);floatTxt('-'+q.d,W/2+rnd(20,50),H/2-rnd(20,50))} } }
+    if(S.solo){if(z.k==='gas'&&t-z.t<1200)continue;for(const o of targets.filter(o=>ang(o.d,z.d)<q.deg+4))killTarget(o,false);continue}
+    for(const p of foes()){ const l=lastP[p.id];if(p.hp<=0||!l)continue;const age=t-l.t,s=seenBy(l.p,z.L);
+      if(age<800)z.ins[p.id]=s.m<q.r+(z.ins[p.id]?.5:0);else if(age>1500&&z.k!=='smoke')continue;
+      const i=!!z.ins[p.id];if(age<800||i)send({t:'zone',k:z.k,z:z.z,a:s.a,m:s.m,in:i},p.id);
+      if(i&&q.d){send({t:'burn',k:z.k},p.id);floatTxt('-'+q.d,W/2+rnd(20,50),H/2-rnd(20,50))} } } }
 let burnT=0;function burned(k){ const t=now(),f=k==='fire'?'fireUntil':'gasUntil';if(t>S[f]){S[k+'From']=t;toast(k==='fire'?'אתה בוער! צא משם':'גז! צא משם');play(k==='fire'?'fire':'cough',.8)}else if(k==='gas'&&t-burnT>1500){burnT=t;play('cough',.8)} S[f]=t+1300;hurt(ZONE[k].d,true) }
 
 /* pictures of the grenades and the heart */
@@ -2845,7 +2868,7 @@ void main(){ float u=clamp(age/life,0.,1.);vec3 L=normalize(vec3(-.45,-.8,-.35))
       if(k==12)a=vec3(p.x*2.2,p.y*1.3+age*2.4,seed+z*3.+age*.3);
       a.xy+=(vec2(N(a+3.),N(a+9.))-.5)*(k==12?1.1:.5);float f=k==12?fbm4(a*1.5):fbm(a*1.25);d+=f*.3;lt+=(f-fbm(a*1.25+vec3(-.2,-.28,0.)))*.55;}
     if(k==12){float h=(v.y+1.)*.5;float x=clamp(d*1.15+h*1.15-1.32+abs(v.x)*.22,0.,1.);vec3 c=heat(x*1.25);float a=smoothstep(.04,.5,x)*al;gl_FragColor=vec4(c*a,a*.75);return;}
-    float a=smoothstep(.2,.56,d)*al;vec3 b=k==11?mix(vec3(.36,.38,.17),vec3(.74,.75,.43),clamp(.5+lt*1.2+(d-.5)*.5,0.,1.)):mix(vec3(.50,.52,.54),vec3(.90,.91,.92),clamp(.5+lt*1.2+(d-.5)*.5,0.,1.));
+    float a=(k==10?smoothstep(.02,.36,d):smoothstep(.2,.56,d))*al;vec3 b=k==11?mix(vec3(.36,.38,.17),vec3(.74,.75,.43),clamp(.5+lt*1.2+(d-.5)*.5,0.,1.)):mix(vec3(.50,.52,.54),vec3(.90,.91,.92),clamp(.5+lt*1.2+(d-.5)*.5,0.,1.));
     a*=k==11?.72:.985;gl_FragColor=vec4(b*a,a);return; }
   float r2=dot(v,v);if(r2>1.&&k!=3)discard; float zz=k==3?.95:sqrt(1.-r2);
   const int S=18;float ds=2.*zz/float(S);vec3 p=vec3(v,-zz+ds*j);
@@ -2881,17 +2904,18 @@ let lt=now();
 function frame(){ requestAnimationFrame(frame); const t=now(),dt=Math.min(.05,(t-lt)/1000);lt=t; if(S.phase==='menu'||S.phase==='lobby')return;
   calcView(); if(!S.solo&&t-lastDet>30&&S.phase!=='over')detect();
   if(gyro)for(const b of bodies)follow(b);
+  if(!S.solo)for(const b of bodies)if(b.pid&&t-b.t<250&&lastP[b.pid]?.t!==b.t)lastP[b.pid]={p:xy(brg(b.dir),distTo(b)),t:b.t};
   g.clearRect(0,0,W,H); const on=S.phase==='play';shake*=Math.exp(-dt*9);
   const z0=dz(),jx=shake>.3?rnd(-shake,shake):0,jy=shake>.3?rnd(-shake,shake):0;cam.style.transform=z0===1&&!jx?'':`translate(${jx}px,${jy}px) scale(${z0*(shake>.3?1.03:1)})`;
   if(on&&S.solo)trainTick(t,dt);
   if(live())zoneTick(t);
   if(on){ if(holding&&!S.scope)fire(); }
   if(live()){ if((S.host||S.solo)&&t>nextHeart){nextHeart=t+rnd(...ITEM_EVERY)/Math.max(1,foes().length/2);const id=++hid,k=pickK();addHeart(id,k);send({t:'heart',id,k})} hearts=hearts.filter(h=>t-h.t<HEART_LIFE) }
-  const smoked=t<S.smokeUntil, z=S.solo?targets.some(o=>{const p=project(o.d);return p.ok&&Math.hypot(p.x-W/2,p.y-H/2)<view.F*o.r}):!!((P(target()?.b.pid)?.hp||0)>0);
+  const tgt=S.solo?null:target(),smoked=t<S.smokeUntil||!!tgt&&veiled(tgt.b.dir,distTo(tgt.b)), z=S.solo?targets.some(o=>{const p=project(o.d);return p.ok&&Math.hypot(p.x-W/2,p.y-H/2)<view.F*o.r}):!!((P(tgt?.b.pid)?.hp||0)>0);
   if(S.solo&&S.phase!=='count')drawTraining(t,dt);
 
   // rivals: life bar floating over each head
-  const tagged=new Set();if(!S.solo&&!smoked)for(const b of [...bodies].sort((a,b)=>b.t-a.t>250?1:offC(a)-offC(b))){ const q=b.pid&&P(b.pid);if(!q||t-b.t>500||tagged.has(b.pid))continue;tagged.add(b.pid);const w=clamp(b.u*.95,54,150),x=b.head.x,y=Math.max(b.head.y-b.head.r-20,W>H?130:124);
+  const tagged=new Set();if(!S.solo&&t>S.smokeUntil)for(const b of [...bodies].sort((a,b)=>b.t-a.t>250?1:offC(a)-offC(b))){ const q=b.pid&&P(b.pid);if(!q||t-b.t>500||tagged.has(b.pid)||veiled(b.dir,distTo(b)))continue;tagged.add(b.pid);const w=clamp(b.u*.95,54,150),x=b.head.x,y=Math.max(b.head.y-b.head.r-20,W>H?130:124);
     g.globalAlpha=q.hp>0?1:.5;g.fillStyle='#000a';g.fillRect(x-w/2-2,y-2,w+4,12);g.fillStyle=q.hp<=25?'#ff3b30':colr(q.id);g.fillRect(x-w/2,y,w*q.hp/100,8);
     g.font='600 14px Rubik,sans-serif';g.textAlign='center';g.fillStyle='#fff';g.shadowColor='#000';g.shadowBlur=4;if(!many())g.fillText(q.n,x,y-7);g.shadowBlur=0;g.globalAlpha=1 }
 
@@ -2909,17 +2933,17 @@ function frame(){ requestAnimationFrame(frame); const t=now(),dt=Math.min(.05,(t
 
   // smoke, gas, fire, explosions
   VFX.begin(dt); clouds=clouds.filter(c=>t-c.t<c.life);
-  for(const c of clouds){ const p=project(c.d),a=(t-c.t)/1000,l=c.life/1000,F=view.F*Math.min(c.sc,1.25);if(!p.ok)continue;
+  for(const c of clouds){ const p=project(c.d),a=(t-c.t)/1000,l=c.life/1000,F=view.F*(c.m?clamp(7/c.m,.45,5):1),up=c.m?.13:.05;if(!p.ok||c.in)continue;
     if(!VFX.ok){const R=F*.3,q=g.createRadialGradient(p.x,p.y,0,p.x,p.y,R);q.addColorStop(0,c.k==='fire'||c.k==='frag'?'rgba(255,130,40,.8)':'rgba(205,208,205,.9)');q.addColorStop(1,'rgba(200,200,200,0)');g.globalAlpha=1-a/l;g.fillStyle=q;g.fillRect(p.x-R,p.y-R,R*2,R*2);g.globalAlpha=1;continue}
-    if(c.k==='smoke')VFX.draw(1,p.x,p.y-F*.06,F*.37,F*.37,a,l,c.seed);
-    else if(c.k==='gas')VFX.draw(2,p.x,p.y-F*.05,F*.36,F*.32,a,l,c.seed);
-    else if(c.k==='fire'){ if(a<1.4)VFX.draw(4,p.x,p.y-F*.04,F*.17,F*.17,a,1.4,c.seed);const e=clamp(a/.5,.2,1),by=p.y+F*.075;
+    if(c.k==='smoke')VFX.draw(1,p.x,p.y-F*up,F*.37,F*.37,a,l,c.seed);
+    else if(c.k==='gas')VFX.draw(2,p.x,p.y-F*up,F*.36,F*.32,a,l,c.seed);
+    else if(c.k==='fire'){ if(a<1.4)VFX.draw(4,p.x,p.y-F*.04,F*.17,F*.17,a,1.4,c.seed);const e=clamp(a/.5,.2,1),by=p.y+F*(c.m?.02:.075);
       [[-.17,.62,.085],[.18,.66,.09],[-.09,.85,.1],[.1,.8,.1],[0,1,.12]].forEach(([o,h,w],i)=>{const hh=F*.15*h*e*(1+.1*Math.sin(t/140+i*2));VFX.draw(3,p.x+o*F*e,by-hh+(i>1?F*.018:0),F*w,hh,a+i*1.7,l+i*1.7+.01,c.seed+i*5.3)});
       VFX.draw(1,p.x,p.y-F*.3,F*.2,F*.24,Math.min(a,l*.6),l*1.5,c.seed+3,.3*clamp(a-1,0,1)*clamp((l-a)/2,0,1));
       const q=g.createRadialGradient(p.x,by,0,p.x,by,F*.42);q.addColorStop(0,`rgba(255,130,40,${(.2+.05*Math.sin(t/70))*clamp(l-a,0,1)})`);q.addColorStop(1,'rgba(255,110,20,0)');g.globalCompositeOperation='lighter';g.fillStyle=q;g.fillRect(p.x-F*.42,by-F*.42,F*.84,F*.6);g.globalCompositeOperation='source-over' }
-    else{ if(c.k==='frag')VFX.draw(4,p.x,p.y-F*.04,F*.28,F*.28,a,l,c.seed);else VFX.draw(1,p.x,p.y,F*.16,F*.16,a+.8,l+.8,c.seed,.8);
+    else{ if(c.k==='frag')VFX.draw(4,p.x,p.y-F*(c.m?.1:.04),F*.28,F*.28,a,l,c.seed);else VFX.draw(1,p.x,p.y,F*.16,F*.16,a+.8,l+.8,c.seed,.8);
       if(a<.22){const u=a/.22,R=F*(c.k==='stun'?.7:.5)*(0.5+u),q=g.createRadialGradient(p.x,p.y,0,p.x,p.y,R);q.addColorStop(0,'#fffef4');q.addColorStop(.3,'rgba(255,246,214,.75)');q.addColorStop(1,'rgba(255,230,170,0)');g.globalAlpha=(1-u)**1.5;g.fillStyle=q;g.fillRect(p.x-R,p.y-R,R*2,R*2);g.globalAlpha=1} } }
-  const eye=(k,f,u,al)=>{if(t<u)VFX.draw(k,W/2,H/2,W/2,H/2,(t-f)/1000,99,f%50,al*Math.min(1,(t-f)/500)*clamp((u-t)/(k===10?1800:700),0,1))};
+  const eye=(k,f,u,al)=>{if(t<u)VFX.draw(k,W/2,H/2,W/2,H/2,(t-f)/1000,99,f%50,al*Math.min(1,(t-f)/500)*clamp((u-t)/700,0,1))};
   eye(10,S.smokeFrom,S.smokeUntil,1);eye(11,S.gasFrom||0,S.gasUntil,.9);eye(12,S.fireFrom||0,S.fireUntil,.95);
 
   // muzzle: flash, a little smoke, a fast tracer

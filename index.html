@@ -2486,7 +2486,7 @@ const store={get(k,d){try{return localStorage.getItem('lt_'+k)??d}catch{return d
 /* ===== settings you may want to tune ===== */
 const HEART=20, ITEM_EVERY=[5500,9500], HEART_LIFE=15000,
       FUSE=1600, STUN_MS=3500, SMOKE_MS=7000, NADES={smoke:1,stun:1,frag:1,fire:1,gas:1}, NADE_MAX=3,
-      T_TIME=5000, T_DMG=20, T_MAX=3, THROW=[2.5,12], CHARGE=1600, STEP=.65,   // training: seconds to shoot a target, damage if you don't, most targets at once
+      T_TIME=5000, T_DMG=20, T_MAX=3, THROW=[2.5,12], CHARGE=1600,   // training: seconds to shoot a target, damage if you don't, most targets at once
       NAME={smoke:'עשן',stun:'הלם',frag:'רסס',fire:'תבערה',gas:'גז'},
       /* areas on the ground: life in ms, radius in metres (deg = radius in degrees, training only), damage every half second */
       ZONE={smoke:{ms:7000,r:1.9,d:0},fire:{ms:10000,r:1,grow:.8,deg:14,d:4},gas:{ms:10000,r:2.3,deg:16,d:3}}, EYE=1.4,
@@ -2787,19 +2787,25 @@ let thrown=[],clouds=[],zones=[];
 let lastP={},nid=0,pos=[0,0],posT=[0,0],motionOK=false,chg=null,low=0;
 const gap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 /* walking: the accelerometer says a step was taken, the camera says which way (the picture grows when walking forward, shrinks when backing off) */
-const eye=document.createElement('canvas');eye.width=eye.height=48;const ex=eye.getContext('2d',{willReadFrequently:true});let looks=[],lookT=0,acc=0,up=false,stepT=0;
+const eye=document.createElement('canvas');eye.width=eye.height=48;const ex=eye.getContext('2d',{willReadFrequently:true});let looks=[],lookT=0;
 const walking=()=>clouds.length||zones.length||thrown.length||chg;
 function look(t){ if(t-lookT<110||S.scope||cam.readyState<2||!walking())return;lookT=t;const s=Math.min(view.sw,view.sh);ex.drawImage(cam,view.sx+(view.sw-s)/2,view.sy+(view.sh-s)/2,s,s,0,0,48,48);const d=ex.getImageData(0,0,48,48).data,v=new Float32Array(2304);for(let i=0;i<2304;i++)v[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1;looks.push({t,v,f:fwd()});if(looks.length>7)looks.shift() }
 function growth(a,b){ const p=project(a.f),k=48/Math.min(W,H),dx=(p.x-W/2)*k,dy=(p.y-H/2)*k;if(!p.ok||Math.hypot(dx,dy)>13)return 0;const N=[];for(let y=-14;y<=14;y+=2)for(let x=-14;x<=14;x+=2)N.push([x,y]);
   const at=(v,x,y)=>{x+=23.5;y+=23.5;if(x<0||y<0||x>46.9||y>46.9)return NaN;const i=x|0,j=y|0,u=x-i,w=y-j;return(v[j*48+i]*(1-u)+v[j*48+i+1]*u)*(1-w)+(v[j*48+48+i]*(1-u)+v[j*48+49+i]*u)*w},B=N.map(([x,y])=>at(b.v,x,y)),mb=B.reduce((q,x)=>q+x)/B.length;
   let best=1e9,bs=1,same=1e9;for(let s=.88;s<1.13;s+=.02)for(let ox=-3;ox<=3;ox++)for(let oy=-3;oy<=3;oy++){let A=[],m=0,c=0;for(const[x,y]of N){const q=at(a.v,(x-dx-ox)/s,(y-dy-oy)/s);A.push(q);if(q===q){m+=q;c++}}if(c<150)continue;m/=c;let e=0;for(let i=0;i<A.length;i++)if(A[i]===A[i])e+=Math.abs(A[i]-m-B[i]+mb);e/=c;if(e<best){best=e;bs=s}if(Math.abs(s-1)<.005&&e<same)same=e}
   return same<1.2||best>same*.92?0:bs>1.015?1:bs<.985?-1:0 }
-function stepped(){ const t=now(),b=looks[looks.length-1],a=looks.find(l=>b&&b.t-l.t<620&&b.t-l.t>300);let n=a&&b&&t-b.t<300?growth(a,b):0;
-  if(n){const f=xy(brg(fwd()),STEP*n);posT=[posT[0]+f[0],posT[1]+f[1]];return}
-  // no clear direction: someone standing in his own fire is stepping out of it
-  const z=zones.find(z=>z.me&&z.L);if(z){const d=gap(posT,z.L)||1,v=d<.05?xy(brg(fwd())+Math.PI,1):[(posT[0]-z.L[0])/d,(posT[1]-z.L[1])/d];posT=[posT[0]+v[0]*STEP,posT[1]+v[1]*STEP]} }
-addEventListener('devicemotion',e=>{ const a=e.acceleration,q=e.accelerationIncludingGravity;let m;if(a&&a.x!=null)m=Math.hypot(a.x,a.y,a.z);else if(q&&q.x!=null)m=Math.abs(Math.hypot(q.x,q.y,q.z)-9.81);else return;motionOK=true;acc+=(m-acc)*.35;const t=now();
-  if(!up&&acc>1.5&&t-stepT>330){up=true;stepT=t;if(live()&&walking())stepped()}else if(acc<.9)up=false });
+/* one step of len metres. Forward unless the camera clearly shows backing away; a clear answer also decides the blurred steps right after it */
+let vote=1,voteT=-1e9;
+function stepped(len){ const t=now(),b=looks[looks.length-1],a=looks.find(l=>b&&b.t-l.t<620&&b.t-l.t>200),n=a&&b&&t-b.t<300?growth(a,b):0;
+  if(n){vote=n;voteT=t}else if(t-voteT>1500)vote=1; const f=xy(brg(fwd()),len*vote);posT=[posT[0]+f[0],posT[1]+f[1]] }
+/* steps from the up-down swing of the body, whatever way the phone is held: one swing down and up is one step, walking or running.
+   Two in rhythm are needed before anything counts, so raising the phone is not a step. A harder swing means a longer stride. */
+let gv=null,vz=0,lo=0,hi=0,below=false,motT=0,stepT=0,held=0;
+addEventListener('devicemotion',e=>{ const q=e.accelerationIncludingGravity;if(!q||q.x==null)return;motionOK=true;const t=e.timeStamp,dt=clamp(t-motT,1,1000);motT=t; // the sensor's own clock: events arrive in bunches when frames are slow
+  if(!gv||dt>=1000)gv=[q.x,q.y,q.z];const k=1-Math.exp(-dt/700);gv=[gv[0]+(q.x-gv[0])*k,gv[1]+(q.y-gv[1])*k,gv[2]+(q.z-gv[2])*k];const n=Math.hypot(...gv)||1,v=(q.x*gv[0]+q.y*gv[1]+q.z*gv[2])/n-n;
+  vz+=(v-vz)*(1-Math.exp(-dt/35));lo=Math.min(lo,vz);hi=Math.max(hi,vz);
+  if(vz<-.55)below=true;else if(below&&vz>.55){below=false;const gapT=t-stepT;if(gapT<230)return;const swing=hi-lo,len=clamp(.48*Math.pow(swing,.27),.45,1.25);lo=hi=0;stepT=t;
+    if(gapT>950){held=len;return} if(live()&&walking()){if(held)stepped(held);stepped(len)}held=0 } });
 const brg=d=>Math.atan2(d[1],d[0]), xy=(b,L)=>[Math.cos(b)*L,Math.sin(b)*L], onGround=(b,m)=>yawEl(b,-Math.atan(EYE/Math.max(m,.5)));
 function distTo(b){ const y=b.box.y+b.box.h;if(y<H-6){const e=-Math.asin(clamp(unproject(b.c.x,y)[2],-1,1));if(e>5.5*D)return clamp(EYE/Math.tan(e),1,20)}return clamp(.54*view.F/b.u,1,25) }
 /* fire spreads: its radius now, matching the flames on screen */

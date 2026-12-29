@@ -2500,7 +2500,7 @@ const store={get(k,d){try{return localStorage.getItem('lt_'+k)??d}catch{return d
 const SHIELD=150, SHIELD_AT=[12000,30000], // damage the shield can take; when its one icon appears in a round
       HEART=20, ITEM_EVERY=[5500,9500], HEART_LIFE=15000,
       FUSE=1600, STUN_MS=3500, SMOKE_MS=7000, NADES={smoke:1,stun:1,frag:1,fire:1,gas:1,ball:1}, NADE_MAX=3,
-      T_TIME=5000, T_DMG=20, T_MAX=3, THROW=[2.5,12], CHARGE=1600,   // training: seconds to shoot a target, damage if you don't, most targets at once
+      T_TIME=5000, T_DMG=20, T_MAX=3, THROW={v:12,loft:.35,max:18},   // training: seconds to shoot a target, damage if you don't, most targets at once
       NAME={smoke:'עשן',stun:'הלם',frag:'רסס',fire:'תבערה',gas:'גז',ball:'כיבוי'}, MASK=25, DOWSE=4.2, // seconds of clean air in a mask filter; how far (m) the extinguisher ball reaches
       /* areas on the ground: life in ms, radius in metres (deg = radius in degrees, training only), damage every half second */
       ZONE={smoke:{ms:7000,r:1.9,d:0},fire:{ms:10000,r:1,grow:.8,deg:14,d:4},gas:{ms:10000,r:2.3,deg:16,d:3}}, EYE=1.4,
@@ -2889,16 +2889,27 @@ const LAND=.64,clatter=(v=1)=>{play('empty',.8*v,{at:FUSE*LAND/1000,rate:.7});pl
 const spotOf=o=>from0(brg(o.d),.5/o.r);
 /* hold a grenade button: the landing mark runs away from you and back; let go to throw */
 function charge(k,id){ if(S.phase!=='play'||!S.nades[k]||now()<S.stunUntil||chg)return;if(S.scope)setScope(0);holding=false;chg={k,id,t:now()};snd.pin();buzz(20) }
-function reach(){ const f=fwd(),el=-Math.asin(clamp(f[2],-1,1));if(el>38*D)return clamp(EYE/Math.tan(el),.3,2.5);const u=(now()-chg.t)/CHARGE%2;return THROW[0]+(THROW[1]-THROW[0])*(u<1?u:2-u) }
-function release(id,cancel){ if(!chg||chg.id!==id)return;const k=chg.k,R=reach(),quick=now()-chg.t<200;chg=null;if(!cancel){throwNade(k,R);if(quick)toast('החזק את הכפתור כדי לזרוק רחוק')} }
-function throwNade(k,R){ if(S.phase!=='play'||!S.nades[k]||now()<S.stunUntil)return;S.nades[k]--;hud();buzz(30);play('throw',.7);
-  const B=brg(fwd()),L=from0(B,R),d=onGround(B,R),z=S.id+(++nid);thrown.push({k,d,z,m:R,t:now(),mine:true,spin:rnd(6,11)});clatter();
+/* where a throw goes, from the tilt of the phone. Higher than the near floor it is a real throw: fixed speed, so aiming up sends it further */
+function reach(){ const up=Math.asin(clamp(fwd()[2],-1,1)),k=8*D;if(up<-k)return{th:clamp(up+THROW.loft,-1.25,.95),R:clamp(EYE/Math.tan(-up),.4,THROW.max)}; // sights on the floor: it lands right there
+  const th=clamp(up+THROW.loft,-1.25,.95),vs=THROW.v*Math.sin(th);return{th,R:clamp(THROW.v*Math.cos(th)*(vs+Math.sqrt(vs*vs+19.62*EYE))/9.81,.4,THROW.max)} }
+/* a point on the flight, u from 0 (hand) to 1 (floor), as a direction and distance from my eyes */
+function onArc(a,u){ const x=a.R*u,f=.35+(a.R-.35)*u,s=.12*(1-u),t=Math.tan(a.th),c=Math.cos(a.B),q=Math.sin(a.B),X=a.O[0]+c*f+q*s-pos[0],Y=a.O[1]+q*f-c*s-pos[1],Z=x*t-u*u*(EYE+a.R*t)-.32*(1-u)**2,n=Math.hypot(X,Y,Z)||1;return{d:[X/n,Y/n,Z/n],m:n} }
+function release(id,cancel){ if(!chg||chg.id!==id)return;const k=chg.k,a=reach();chg=null;if(!cancel)throwNade(k,a.R,a.th) }
+function throwNade(k,R,th=.35){ if(S.phase!=='play'||!S.nades[k]||now()<S.stunUntil)return;S.nades[k]--;hud();buzz(30);play('throw',.7);
+  const B=brg(fwd()),L=from0(B,R),d=onGround(B,R),z=S.id+(++nid);thrown.push({k,d,z,m:R,arc:{O:[...posT],B,R,th},t:now(),mine:true,spin:rnd(6,11)});clatter();
   if(!S.solo)for(const q of placed(L))send({t:'throw',k,z,a:q.a,m:q.m},q.id);setTimeout(()=>explode(k,d,L,z),k==='ball'?FUSE*LAND+40:FUSE) }
 const RING={smoke:1.9,stun:3.5,frag:3.8,fire:1.8,gas:2.3,ball:4.2};
-function drawMark(){ const R=reach(),c=from0(brg(fwd()),R),q=RING[chg.k],hot=chg.k!=='smoke'&&chg.k!=='ball'&&R<q,col=hot?'#ff5a3c':'#fff';
-  for(const[rad,w,al]of[[q,3,.95],[.18,5,1]]){let on=false;g.beginPath();for(let i=0;i<=40;i++){const a=i/40*Math.PI*2,x=c[0]+Math.cos(a)*rad-pos[0],y=c[1]+Math.sin(a)*rad-pos[1],n=Math.hypot(x,y,EYE),p=project([x/n,y/n,-EYE/n]);if(!p.ok){on=false;continue}on?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y);on=true}
-    g.globalAlpha=al*.5;g.strokeStyle='#000';g.lineWidth=w+3;g.stroke();g.globalAlpha=al;g.strokeStyle=col;g.lineWidth=w;g.stroke()} g.globalAlpha=1;
-  const p=project(onGround(brg(fwd()),R)),y=clamp(p.ok?p.y+34:H,H*.5+50,H-46);g.font='800 24px Rubik,sans-serif';g.textAlign='center';g.lineWidth=5;g.lineJoin='round';const s=(R<10?R.toFixed(1):Math.round(R))+' מ׳'+(hot?' קרוב מדי!':'');g.direction='rtl';g.strokeStyle='#000b';g.strokeText(s,W/2,y);g.fillStyle=col;g.fillText(s,W/2,y);g.direction='ltr' }
+/* the throwing line: a clear white arc from the hand to the floor, with the reach of the blast around its end */
+function drawMark(){ const a0=reach(),R=a0.R,a={O:[...pos],B:brg(fwd()),R,th:a0.th},c=[pos[0]+Math.cos(a.B)*R,pos[1]+Math.sin(a.B)*R],rad=RING[chg.k],hot=chg.k!=='smoke'&&chg.k!=='ball'&&R<rad,rgb=hot?'255,70,48':'255,255,255',fade=clamp((now()-chg.t)/140,0,1);
+  const P2=[];for(let i=0;i<=44;i++){const u=i/44,q=onArc(a,u),p=project(q.d);if(p.ok)P2.push({x:p.x,y:p.y,u,w:clamp(view.F*.05/q.m,3,15)})}
+  g.save();g.globalAlpha=fade;g.lineCap='round';
+  const ring=(r0,go)=>{let on=false;g.beginPath();for(let i=0;i<=48;i++){const b=i/48*Math.PI*2,x=c[0]+Math.cos(b)*r0-pos[0],y=c[1]+Math.sin(b)*r0-pos[1],n=Math.hypot(x,y,EYE),p=project([x/n,y/n,-EYE/n]);if(!p.ok){on=false;continue}on?g.lineTo(p.x,p.y):g.moveTo(p.x,p.y);on=true}go()};
+  ring(rad,()=>{g.fillStyle=`rgba(${rgb},.13)`;g.fill();g.strokeStyle='rgba(0,0,0,.28)';g.lineWidth=5;g.stroke();g.strokeStyle=`rgba(${rgb},.8)`;g.lineWidth=2.5;g.stroke()});ring(.07,()=>{g.fillStyle=`rgba(${rgb},.95)`;g.fill()});
+  // one ribbon, wide near the hand and thin at the end, so it stays evenly see-through
+  if(P2.length>3){const l=[],q=[];P2.forEach((p,i)=>{const A=P2[Math.max(0,i-1)],B=P2[Math.min(P2.length-1,i+1)],n=Math.hypot(B.x-A.x,B.y-A.y)||1,nx=-(B.y-A.y)/n*p.w/2,ny=(B.x-A.x)/n*p.w/2;l.push([p.x+nx,p.y+ny]);q.unshift([p.x-nx,p.y-ny])});const e=P2[P2.length-1],s=P2[0],z=g.createLinearGradient(s.x,s.y,e.x,e.y);z.addColorStop(0,`rgba(${rgb},.05)`);z.addColorStop(.25,`rgba(${rgb},.5)`);z.addColorStop(1,`rgba(${rgb},.72)`);
+    g.shadowColor='rgba(0,0,0,.45)';g.shadowBlur=5;g.fillStyle=z;g.beginPath();[...l,...q].forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fill();g.shadowBlur=0}
+  const p=project(onGround(a.B,R)),x=p.ok?clamp(p.x,70,W-70):W/2,y=clamp(p.ok?p.y+42:H,130,H-24),s=(R<10?R.toFixed(1):Math.round(R))+' מ׳';g.textAlign='center';g.lineJoin='round';g.strokeStyle='rgba(0,0,0,.6)';g.fillStyle=`rgb(${rgb})`;g.direction='rtl';g.font='800 22px Rubik,sans-serif';g.lineWidth=5;g.strokeText(s,x,y);g.fillText(s,x,y);
+  if(hot){g.direction='ltr';g.font='800 26px Rubik,sans-serif';const yy=Math.max(150,Math.min(y-76,H-84));g.strokeText('TOO CLOSE',W/2,yy);g.fillText('TOO CLOSE',W/2,yy)}g.restore() }
 function explode(k,d,L,z){ if(S.phase!=='play')return; const R=gap(L,posT);blast(k,d,{m:R,z,g:L});
   if(k==='ball'){for(const q of placed(L))send({t:'boom',k,z,a:q.a,m:q.m},q.id);const n=dowse(L);toast(n?'האש כבתה!':'אין כאן אש לכבות');return}
   // my own blast reaches me too
@@ -3076,7 +3087,8 @@ function frame(){ requestAnimationFrame(frame); const t=now(),dt=Math.min(.05,(t
       f=n.mine?{x:W*.3,y:H*.95}:project(n.from),h0=n.mine?180:Math.max(view.F*.17/8,12),roll=q*px*.22*(n.spin>8.5?1:-1),hop=Math.abs(Math.sin(q*Math.PI*2))*(1-q)*px*.32;
     const x=f.x+(p.x-f.x)*e+roll,y0=f.y+(p.y-f.y)*e,y=y0-Math.sin(v*Math.PI)*H*.15-hop-h1*.3*v,h=h0+(h1-h0)*e;
     if(v>.55){g.fillStyle=`rgba(0,0,0,${.38*(v-.55)/.45})`;g.beginPath();g.ellipse(p.x+roll,p.y,h1*.45,h1*.13,0,0,7);g.fill()}
-    art(n.k,x,y,h,n.spin*v+(n.spin>8.5?1:-1)*q*3.2) }
+    if(n.arc&&v<1){const w=onArc(n.arc,v),o=project(w.d);if(o.ok)art(n.k,o.x,o.y,clamp(view.F*.17/w.m,h1,190),n.spin*v)}
+    else art(n.k,n.arc?p.x+roll:x,n.arc?p.y-hop-h1*.3:y,n.arc?h1:h,n.spin*v+(n.spin>8.5?1:-1)*q*3.2) }
 
   // smoke, gas, fire, explosions
   VFX.begin(dt); clouds=clouds.filter(c=>t-c.t<c.life);

@@ -2783,7 +2783,7 @@ async function faceStep(){ if(!FACE||MV.busy||cam.readyState<2)return;MV.busy=tr
   try{ const q=tvBox(),ins=!q.off&&Math.abs(W/2-q.x)<q.w*.75&&Math.abs(H/2-q.y)<q.h*.9,c=MV.cyc++%4,L=!ins||c===0?[q.x,q.y,Math.max(q.w,q.h)*1.06]:c===2?[W/2,H/2,q.h*.55]:[clamp(W/2,q.x-q.w/2+q.h*.45,Math.max(q.x-q.w/2+q.h*.45,q.x+q.w/2-q.h*.45)),q.y,q.h*1.05],k=view.sw/W,sz=L[2]*k,vx=view.sx+L[0]*k-sz/2,vy=view.sy+L[1]*k-sz/2;
     if(!q.off){dx.fillStyle='#000';dx.fillRect(0,0,320,320);dx.drawImage(cam,vx,vy,sz,sz,0,0,320,320);const z=L[2]/320,x0=L[0]-L[2]/2,y0=L[1]-L[2]/2,fs=await FACE('face',dc),t=now();
       if(MV.on&&t0>MV.cut)asOf(m,vw,()=>{for(const b of fs){ if(c&&(b.x<2||b.y<2||b.x+b.w>318||b.y+b.h>318))continue; /* cut by the edge of a close-up */ /* the model frames brow to chin: a head is taller */
-        const h=b.h*1.42*z/vw.F,w=b.w*1.12*z/vw.F,d=unproject(x0+(b.x+b.w/2)*z,y0+(b.y+b.h*.40)*z);let f=MV.faces.filter(f=>ang(f.d,d)*D<Math.max(f.h,h)*.5).sort((a,b)=>ang(a.d,d)-ang(b.d,d))[0];
+        const h=b.h*1.6*z/vw.F,w=b.w*1.25*z/vw.F,d=unproject(x0+(b.x+b.w/2)*z,y0+(b.y+b.h*.25)*z);let f=MV.faces.filter(f=>ang(f.d,d)*D<Math.max(f.h,h)*.5).sort((a,b)=>ang(a.d,d)-ang(b.d,d))[0];
         if(f){const u=.55;f.d=f.d.map((v,i)=>v+(d[i]-v)*u);const n=Math.hypot(...f.d);f.d=f.d.map(v=>v/n);if(h>f.h*1.8){f.h=h;f.w=w}else if(h>f.h*.55){f.h+=(h-f.h)*.4;f.w+=(w-f.w)*.4}f.seen=t}else if(h/tvH()>.03)MV.faces.push({id:++MV.id,d,h,w,t0,seen:t,hit:0})}}) } }catch(e){console.warn(e)}
   MV.busy=false;MV.last=FACE?.bg?t0:now()+(now()-t0)*.6 }
 /* a new scene: the whole film changes at once. The faces of the old one are gone with it */

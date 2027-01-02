@@ -69,6 +69,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--me);outline-off
 .land #bRel{right:calc(110px + var(--sr));bottom:calc(30px + var(--sb))}.land #bWp,.land #bZoom{right:calc(110px + var(--sr));bottom:calc(92px + var(--sb))}.land #bWp2{right:calc(172px + var(--sr));bottom:calc(92px + var(--sb))}.land #bScope{right:calc(29px + var(--sr));bottom:calc(154px + var(--sb))}
 .land #ammo,.land .rifle #ammo{bottom:calc(118px + var(--sb))}
 #bCal{position:absolute;pointer-events:auto;left:calc(12px + var(--sl));bottom:calc(26px + var(--sb));height:44px;padding:0 14px;border:1.3px solid #fff9;border-radius:13px;background:#0a0c0fa6;color:#fff;font:600 14px Rubik,sans-serif}.scoped #bCal{display:none}
+#mvL{grid-column:3;grid-row:1;justify-self:end;align-self:start;display:flex;gap:2px;filter:drop-shadow(0 1px 3px #0008)}
 #bQuit{position:absolute;pointer-events:auto;left:50%;margin-left:-18px;top:calc(54px + var(--st));width:36px;height:30px;border:0;background:none;color:#fff;opacity:.75;font-size:20px;text-shadow:0 1px 4px #000}
 
 /* ---------- overlays & menu ---------- */
@@ -132,6 +133,7 @@ input{width:100%;height:50px;margin-top:6px;border-radius:12px;border:1px solid 
   <div id="hud" hidden>
     <div id="bars">
       <div id="trn" hidden><b>0</b><span></span></div>
+      <div id="mvL" role="img" aria-label="חיים" hidden></div>
       <div id="ffa" hidden></div>
       <div class="pl" id="pOp"><div class="r"><span></span><b>100</b></div><div class="bar"><u></u><i></i></div></div>
       <div id="score">0 : 0</div>
@@ -2761,13 +2763,13 @@ function rx(m){ switch(m.t){
 } }
 /* ===== movie mode: point the phone at a film on TV. Every face that shows up is a target until the scene changes.
    The screen is marked once by shooting two of its corners, so a head is measured against the frame of the film and not against the distance from the couch. The smaller the head, the more it is worth ===== */
-const MV={on:false,step:0,c:[],tv:null,faces:[],id:0,last:0,busy:false,cyc:0,sig:null,sigT:0,cut:0,min:1,miss:0}; let FACE=null,faceState='idle';
+const MV={on:false,step:0,c:[],tv:null,faces:[],id:0,last:0,busy:false,cyc:0,sig:null,sigT:0,cut:0,min:1,miss:0,life:5,missT:0,t0:0,go:0,rt:0}, GOAL=1000, LIVES=5; let FACE=null,faceState='idle';
 async function loadFace(){ if(faceState==='ok'||faceState==='load')return;faceState='load';try{if(!window.__main)try{FACE=await workerAI(FACE_SRC)}catch(e){console.warn('face worker',e.message)}
     if(!FACE){const run=await (new Function(FACE_SRC+';return makeAI'))()(dc);FACE=async(k,c)=>run(k,c)}faceState='ok'}catch(e){console.error(e);faceState='err'} }
 /* a screen glowing in a dark room burns out on camera, so the picture is asked to be a little darker */
 function dim(on){ try{const tr=cam.srcObject?.getVideoTracks()[0],c=tr?.getCapabilities?.().exposureCompensation;if(c&&c.min<0)tr.applyConstraints({advanced:[{exposureCompensation:on?Math.max(c.min,-1):0}]}).catch(()=>{})}catch{} }
-function movieStart(){ Object.assign(MV,{faces:[],sig:null,cut:0,min:1,miss:0,busy:false});nextHeart=shieldAt=1e15;S.nades={};dim(true);loadFace();if(gyro&&!MV.tv){MV.step=0;MV.c=[];S.phase='play';$('#count').hidden=true;hud()}else movieGo() }
-function movieGo(){ MV.step=2;S.ammo=cw().mag;S.reload=0;MV.faces=[];S.phase='count';hud();countdown(3) }
+function movieStart(){ Object.assign(MV,{faces:[],sig:null,cut:0,min:1,miss:0,life:LIVES,missT:0,t0:0,rt:0,busy:false});nextHeart=shieldAt=1e15;S.nades={};dim(true);loadFace();if(gyro&&!MV.tv){MV.step=0;MV.c=[];S.phase='play';$('#count').hidden=true;hud()}else movieGo() }
+function movieGo(){ MV.step=2;S.ammo=cw().mag;S.reload=0;if(!MV.t0)MV.t0=now()+3000;MV.faces=[];S.phase='count';hud();countdown(3) }
 function markCorner(){ const d=fwd();MV.c.push(d);spark(W/2,H/2,'#4fe3ea',18);ping(0,MV.c.length>1?980:720,.3);if(MV.c.length<2){MV.step=1;return}
   const[a,b]=MV.c,el=q=>Math.asin(clamp(q[2],-1,1)),h=Math.abs(el(a)-el(b)),w=Math.abs(Math.atan2(Math.sin(brg(a)-brg(b)),Math.cos(brg(a)-brg(b))))*Math.cos((el(a)+el(b))/2);
   if(h<2*D||w<3*D||w>130*D||w/h>5||w/h<.4){MV.c=[];MV.step=0;toast('הסימון לא יצא טוב, ננסה שוב');return}
@@ -2775,24 +2777,26 @@ function markCorner(){ const d=fwd();MV.c.push(d);spark(W/2,H/2,'#4fe3ea',18);pi
 /* the film on my screen right now: middle, width and height; without a gyro it is simply the whole view */
 function tvBox(){ if(!MV.tv||!gyro)return{x:W/2,y:H/2,w:W,h:H};const p=project(MV.tv.m);return{x:p.x,y:p.y,w:MV.tv.w*view.F,h:MV.tv.h*view.F,off:!p.ok} }
 const tvH=()=>MV.tv&&gyro?MV.tv.h:H/view.F;
-function faceOut(f,t){ if(!f.hit&&f.seen-f.t0>700){MV.miss++;T.streak=0} }
+/* a face that had its time on screen and left unharmed costs a life. A crowd leaving together costs one, and tiny or fleeting faces cost nothing */
+function faceOut(f,t){ if(f.hit||S.phase!=='play'||f.seen-Math.max(f.t0,MV.go)<1300||f.h/tvH()<.1)return;MV.miss++;T.streak=0;if(t-MV.missT<1500)return;MV.missT=t;MV.life--;play('hurt',.7);buzz(120);$('#hurt').style.opacity=.6;setTimeout(()=>$('#hurt').style.opacity=0,260);toast(MV.life>0?'ברח לך פרצוף':'נגמרו החיים');hud();if(MV.life<=0)movieEnd('lose') }
 async function faceStep(){ if(!FACE||MV.busy||cam.readyState<2)return;MV.busy=true;const t0=now(),m=M,vw={...view};
   try{ const q=tvBox(),ins=!q.off&&Math.abs(W/2-q.x)<q.w*.75&&Math.abs(H/2-q.y)<q.h*.9,c=MV.cyc++%4,L=!ins||c===0?[q.x,q.y,Math.max(q.w,q.h)*1.06]:c===2?[W/2,H/2,q.h*.55]:[clamp(W/2,q.x-q.w/2+q.h*.45,Math.max(q.x-q.w/2+q.h*.45,q.x+q.w/2-q.h*.45)),q.y,q.h*1.05],k=view.sw/W,sz=L[2]*k,vx=view.sx+L[0]*k-sz/2,vy=view.sy+L[1]*k-sz/2;
     if(!q.off){dx.fillStyle='#000';dx.fillRect(0,0,320,320);dx.drawImage(cam,vx,vy,sz,sz,0,0,320,320);const z=L[2]/320,x0=L[0]-L[2]/2,y0=L[1]-L[2]/2,fs=await FACE('face',dc),t=now();
       if(MV.on&&t0>MV.cut)asOf(m,vw,()=>{for(const b of fs){ if(c&&(b.x<2||b.y<2||b.x+b.w>318||b.y+b.h>318))continue; /* cut by the edge of a close-up */ /* the model frames brow to chin: a head is taller */
         const h=b.h*1.42*z/vw.F,w=b.w*1.12*z/vw.F,d=unproject(x0+(b.x+b.w/2)*z,y0+(b.y+b.h*.40)*z);let f=MV.faces.filter(f=>ang(f.d,d)*D<Math.max(f.h,h)*.5).sort((a,b)=>ang(a.d,d)-ang(b.d,d))[0];
-        if(f){const u=.55;f.d=f.d.map((v,i)=>v+(d[i]-v)*u);const n=Math.hypot(...f.d);f.d=f.d.map(v=>v/n);if(h>f.h*1.8){f.h=h;f.w=w}else if(h>f.h*.55){f.h+=(h-f.h)*.4;f.w+=(w-f.w)*.4}f.seen=t}else if(h/tvH()>.03)MV.faces.push({id:++MV.id,d,h,w,t0:t,seen:t,hit:0})}}) } }catch(e){console.warn(e)}
+        if(f){const u=.55;f.d=f.d.map((v,i)=>v+(d[i]-v)*u);const n=Math.hypot(...f.d);f.d=f.d.map(v=>v/n);if(h>f.h*1.8){f.h=h;f.w=w}else if(h>f.h*.55){f.h+=(h-f.h)*.4;f.w+=(w-f.w)*.4}f.seen=t}else if(h/tvH()>.03)MV.faces.push({id:++MV.id,d,h,w,t0,seen:t,hit:0})}}) } }catch(e){console.warn(e)}
   MV.busy=false;MV.last=FACE?.bg?t0:now()+(now()-t0)*.6 }
 /* a new scene: the whole film changes at once. The faces of the old one are gone with it */
 const mc=document.createElement('canvas');mc.width=16;mc.height=9;const mx2=mc.getContext('2d',{willReadFrequently:true});
 function sceneCut(t){ if(t-MV.sigT<110||cam.readyState<2)return;const q=tvBox();MV.sigT=t;if(q.off)return;const k=view.sw/W;mx2.drawImage(cam,view.sx+(q.x-q.w*.45)*k,view.sy+(q.y-q.h*.45)*k,q.w*.9*k,q.h*.9*k,0,0,16,9);const d=mx2.getImageData(0,0,16,9).data,s=[];for(let i=0;i<576;i+=4)s.push(d[i]*.3+d[i+1]*.59+d[i+2]*.11);
   const o=MV.sig,y=q.x,z=q.y,still=MV.sx===undefined||Math.hypot(y-MV.sx,z-MV.sy)<q.h*.12;MV.sig=s;MV.sx=y;MV.sy=z;if(!o||!still)return;let e=0;for(let i=0;i<144;i++)e+=Math.abs(s[i]-o[i]);if(e/144>26){MV.cut=t;for(const f of MV.faces)faceOut(f,t);MV.faces=[]} }
-function movieTick(t){ if(MV.step<2)return;if(S.phase!=='play'&&S.phase!=='count')return;sceneCut(t);if(t-MV.last>40)faceStep();MV.faces=MV.faces.filter(f=>{if(t-f.seen<750)return true;faceOut(f,t);return false}) }
+function movieTick(t){ if(MV.step<2)return;if(S.phase!=='play'&&S.phase!=='count')return;if(S.phase==='count')MV.go=t;sceneCut(t);if(t-MV.last>40)faceStep();MV.faces=MV.faces.filter(f=>{if(t-f.seen<750)return true;faceOut(f,t);return false}) }
 const onHead=(f,X,Y,pad=0)=>{const p=project(f.d),rx=f.w*view.F/2+pad,ry=f.h*view.F/2+pad;return p.ok&&((X-p.x)/rx)**2+((Y-p.y)/ry)**2<1};
 const fresh=(f,t)=>!f.hit||t-f.hit>5000;
 function movieShot(arr){ const t=now(),X=W/2+AX,Y=H/2+AY;if(MV.step<2){markCorner();return}T.shots++;const f=MV.faces.filter(f=>fresh(f,t)&&onHead(f,X,Y,3)).sort((a,b)=>a.h-b.h)[0];if(arr)arr.go(fwd(),4,110);
   if(!f){if(MV.faces.some(f=>onHead(f,X,Y,3)))T.shots--;else T.streak=0;spark(X,Y,'#fff',4);return} // a second shot at a head already taken costs nothing
-  const q=f.h/tvH(),pts=Math.round(clamp(9/q,10,150)/5)*5,p=project(f.d);f.hit=t;T.hits++;T.kills++;T.streak++;T.score+=pts;MV.min=Math.min(MV.min,q);marker=t;markHead=true;snd.head();spark(p.x,p.y,'#ffcf70',26);buzz([20,30,30]);floatTxt('+'+pts,p.x+f.w*view.F*.5+6,p.y-6);floatTxt(Math.round(q*100)+'% ראש',p.x+f.w*view.F*.5+6,p.y+20);hud() }
+  const q=f.h/tvH(),sec=(t-(f.hit?f.hit+5000:Math.max(f.t0,MV.go)))/1000,quick=1+clamp((3-sec)/2.3,0,1),pts=Math.round(clamp(9/q,10,150)*quick/5)*5,p=project(f.d);f.hit=t;MV.rt+=sec; // small head: more points; hit within 0.7 s: double, fading to the plain value at 3 s
+  T.hits++;T.kills++;T.streak++;T.score+=pts;if(T.streak%5===0&&MV.life<LIVES){MV.life++;toast('חמישה ברצף, חזר לך לב')}MV.min=Math.min(MV.min,q);marker=t;markHead=true;snd.head();spark(p.x,p.y,'#ffcf70',26);buzz([20,30,30]);floatTxt('+'+pts,p.x+f.w*view.F*.5+6,p.y-6);floatTxt(sec.toFixed(1)+'s  ·  '+Math.round(q*100)+'%',p.x+f.w*view.F*.5+6,p.y+20);hud();if(T.score>=GOAL)movieEnd('win') }
 function drawMovie(t){ if(MV.step<2){ // which corner comes next
     const y=W>H?84:Math.max(150,H*.2),w=92,h=54,X0=W>H?182:W/2,x=X0-w/2,tr=MV.step===0;g.save();g.lineJoin='round';g.fillStyle='rgba(10,12,15,.72)';g.beginPath();g.roundRect(X0-160,y-24,320,146,18);g.fill();g.strokeStyle='#fff';g.lineWidth=3;g.strokeRect(x,y,w,h);g.beginPath();g.moveTo(X0-16,y+h+9);g.lineTo(X0+16,y+h+9);g.stroke();
     const cx=tr?x+w:x,cy=tr?y:y+h,R=8+2.5*Math.sin(t/160);g.fillStyle='#4fe3ea';g.beginPath();g.arc(cx,cy,R,0,7);g.fill();if(!tr){g.globalAlpha=.5;g.beginPath();g.arc(x+w,y,6,0,7);g.fill();g.globalAlpha=1}
@@ -2800,9 +2804,13 @@ function drawMovie(t){ if(MV.step<2){ // which corner comes next
     if(MV.c[0]){const p=project(MV.c[0]);if(p.ok){g.strokeStyle='#4fe3ea';g.lineWidth=3;g.beginPath();g.moveTo(p.x-26,p.y);g.lineTo(p.x,p.y);g.lineTo(p.x,p.y+26);g.stroke()}}return }
   for(const f of MV.faces){const p=project(f.d);if(!p.ok)continue;const w=f.w*view.F/2+5,h=f.h*view.F/2+5,l=Math.min(w,h)*.42,a=t-f.hit<5000&&f.hit,c=a?'79,227,234':'255,255,255';g.save();g.globalAlpha=(a?clamp(1-(t-f.hit)/900,.0,1):clamp((t-f.t0)/120,0,1)*.9);if(g.globalAlpha>.01){for(const[wd,col]of[[4,'rgba(0,0,0,.45)'],[2,`rgb(${c})`]]){g.strokeStyle=col;g.lineWidth=wd;g.beginPath();for(const[i,j]of[[-1,-1],[1,-1],[1,1],[-1,1]]){const x=p.x+i*w,y=p.y+j*h;g.moveTo(x-i*l,y);g.lineTo(x,y);g.lineTo(x,y-j*l)}g.stroke()}}g.restore()}
   if(faceState!=='ok'){g.font='600 15px Rubik,sans-serif';g.textAlign='center';g.direction='rtl';g.lineWidth=4;g.strokeStyle='#000a';const m=faceState==='err'?'זיהוי הפנים לא נטען. בדוק את החיבור לאינטרנט':'טוען זיהוי פנים…';g.strokeText(m,W/2,150);g.fillStyle='#fff';g.fillText(m,W/2,150)} }
+const mvHearts=()=>Array.from({length:LIVES},(_,i)=>`<svg width="22" height="22" viewBox="0 0 24 24" fill="${i<MV.life?'#ff4b3e':'#0a0c0f80'}" stroke="${i<MV.life?'#0006':'#fff8'}" stroke-width="1.4"><path d="M12 20.5S3.5 15.4 3.5 9.3A4.6 4.6 0 0 1 12 6.8a4.6 4.6 0 0 1 8.5 2.5c0 6.1-8.5 11.2-8.5 11.2z"/></svg>`).join('');
 const cntH=n=>n===1?'ראש אחד':n+' ראשים';
-function movieEnd(){ S.phase='over';setScope(0);dim(false);holding=false;snd.win();const o=+store.get('bestMv',0),nw=T.score>o;if(nw)store.set('bestMv',T.score);bestUI();$('#rank').replaceChildren();$('#over h2').textContent=nw&&o?'שיא חדש!':T.score+' נקודות';
-  $('#over p').textContent=`${nw&&o?T.score+' נקודות, ':''}${cntH(T.kills)}, ${MV.miss} שפספסת, דיוק ${T.shots?Math.round(T.hits/T.shots*100):0}%`+(T.kills?`. הראש הכי קטן: ${Math.round(MV.min*100)}% מהמסך`:'')+(nw||!o?'':`. השיא ${o}`);hud();$('#bAgain').hidden=false;$('#bLob').hidden=true;$('#bAgain').textContent='עוד סרט';$('#over').hidden=false }
+const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function movieEnd(how){ if(S.phase==='over')return;S.phase='over';setScope(0);dim(false);holding=false;BW.on=BW.armed=false;const win=how==='win',sec=Math.round((now()-MV.t0)/1000),o=+store.get('bestMvT',0),nw=win&&(!o||sec<o);win?snd.win():snd.lose();if(nw)store.set('bestMvT',sec);bestUI();$('#rank').replaceChildren();
+  $('#over h2').textContent=win?(nw&&o?'ניצחת בשיא חדש!':'ניצחת!'):how==='lose'?'הפסדת':'עצרת באמצע';
+  $('#over p').textContent=(win?`הגעת ל־${GOAL} נקודות ב־${mmss(sec)} דקות`:`${T.score} נקודות מתוך ${GOAL}`)+`. ${cntH(T.kills)}`+(T.kills?`, תגובה ממוצעת ${(MV.rt/T.kills).toFixed(1)} שניות, הראש הכי קטן ${Math.round(MV.min*100)}% מהמסך`:'')+`, דיוק ${T.shots?Math.round(T.hits/T.shots*100):0}%`+(o&&!nw?`. השיא: ${mmss(o)}`:'');
+  hud();$('#bAgain').hidden=false;$('#bLob').hidden=true;$('#bAgain').textContent='עוד סיבוב';setTimeout(()=>{if(S.phase==='over')$('#over').hidden=false},how?700:0) }
 
 /* ===== training zone: targets pop up around you; each shoots back when its 5 seconds run out ===== */
 let targets=[],shards=[],foe=[],T={};
@@ -3406,7 +3414,7 @@ function pocket(){ const n=document.querySelectorAll('.nd:not([hidden])').length
 function hud(){ const set=(q,n,v)=>{const e=$(q);e.querySelector('span').textContent=n;e.querySelector('b').textContent=v;e.querySelectorAll('.bar i,.bar u').forEach(x=>x.style.transform=`scaleX(${v/100})`);e.classList.toggle('low',v<=25)};
   const fs=foes(),mul=fs.length>1,f=fs[0],al=fs.filter(p=>p.hp>0).length;set('#pMe',S.me,S.hp);if(f)set('#pOp',f.n,f.hp);$('#score').textContent=S.solo||mul?'':(f?.w||0)+' : '+(P(S.id)?.w||0);$('#pOp').hidden=S.solo||mul;$('#ffa').hidden=!mul||S.solo;$('#bars').classList.toggle('many',mul);
   if(mul)$('#ffa').replaceChildren(...fs.map(p=>{const d=document.createElement('div'),n=document.createElement('span'),i=document.createElement('i'),u=document.createElement('u');n.textContent=p.n;d.className=p.hp>0?'':'x';u.style.cssText=`background:${colr(p.id)};transform:scaleX(${p.hp/100})`;i.append(u);d.append(n,i);return d}));
-  $('#spect').hidden=S.phase!=='out'||!mul;if(S.phase==='out')$('#spect').innerHTML='<b>נפלת</b>'+(al>1?'נשארו '+al+' שחקנים':'');$('#trn').hidden=!S.solo;if(S.solo){$('#trn b').textContent=T.score||0;$('#trn span').textContent=MV.on?cntH(T.kills||0):cntM(T.kills||0)}$('#pMe').hidden=MV.on;$('#bCal').hidden=!MV.on||MV.step<2||!gyro||S.phase==='over';$('#ammo').innerHTML=S.ammo+' <small>/ '+WP[S.wp].mag+'</small>';
+  $('#spect').hidden=S.phase!=='out'||!mul;if(S.phase==='out')$('#spect').innerHTML='<b>נפלת</b>'+(al>1?'נשארו '+al+' שחקנים':'');$('#trn').hidden=!S.solo;if(S.solo){$('#trn b').textContent=T.score||0;$('#trn span').textContent=MV.on?'מתוך '+GOAL+' נקודות':cntM(T.kills||0)}$('#pMe').hidden=MV.on;$('#mvL').hidden=!MV.on;if(MV.on)$('#mvL').innerHTML=mvHearts();$('#bCal').hidden=!MV.on||MV.step<2||!gyro||S.phase==='over';$('#ammo').innerHTML=S.ammo+' <small>/ '+WP[S.wp].mag+'</small>';
   document.querySelectorAll('.nd').forEach(b=>{const n=S.nades[b.dataset.k]||0;b.hidden=!n;b.querySelector('b').textContent=n});pocket();
 }
 let toT;function toast(s){const e=$('#toast');e.textContent=s;e.style.opacity=1;clearTimeout(toT);toT=setTimeout(()=>e.style.opacity=0,1300)}
@@ -3466,7 +3474,7 @@ const camTap=()=>{CAM.tries=Math.min(CAM.tries,3);camWay++;CAM.bad=0;startCam(tr
 $('#bPermX').onclick=()=>$('#perm').hidden=true;
 $('#bRetry').onclick=async()=>{prepping=true;try{await startCam();$('#perm').hidden=true;stopCam()}catch(e){camHelp(e)}finally{prepping=false}};
 const cntM=n=>n===1?'מטרה אחת':n+' מטרות';
-const bestUI=()=>{const b=+store.get('best',0);$('#best').textContent=b?'שיא '+b:'';const m=+store.get('bestMv',0);$('#bestMv').textContent=m?'שיא '+m:''};bestUI();
+const bestUI=()=>{const b=+store.get('best',0);$('#best').textContent=b?'שיא '+b:'';const m=+store.get('bestMvT',0);$('#bestMv').textContent=m?'שיא '+mmss(m):''};bestUI();
 async function prep(ai=true){ showErr('');S.me=$('#name').value.trim()||'שחקן';store.set('name',$('#name').value.trim());audio();
   try{ if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission() }catch{}
   try{ if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission)await DeviceMotionEvent.requestPermission() }catch{}
